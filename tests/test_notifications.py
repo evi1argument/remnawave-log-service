@@ -86,6 +86,29 @@ class NotificationTest(unittest.TestCase):
             notify.monitor(config, incidents, 3781)
         self.telegram.recover.assert_called_once()
 
+    def test_malformed_loki_vector_is_not_a_traffic_outage(self):
+        row = {'metric': {'node': 'demo-a'}, 'value': [1, '2']}
+        for result in ({}, [row, row], [dict(row, value='12')], [dict(row, value=[1, True])]):
+            reply = {'status': 'success', 'data': {'resultType': 'vector', 'result': result}}
+            with self.subTest(result=result), patch.object(notify, 'http', return_value=json.dumps(reply)):
+                with self.assertRaises(ValueError):
+                    notify.loki('query', 1)
+
+    def test_broken_archive_stamp_does_not_stop_delivery_checks(self):
+        cfg = dict(self.config, checks=['archive', 'delivery'])
+        inc = notify.Incidents(self.state, cfg, self.telegram)
+        stamp = self.state.with_name('archive-success.json')
+        with patch.object(notify, 'ARCHIVE_SUCCESS', stamp), patch.object(notify, 'loki', return_value={}), \
+                patch.object(notify, 'command', return_value=Mock(returncode=0, stdout='success')):
+            for now, data in enumerate(['{', 'null', '{}', '{"at": "bad"}', '{"at": 999999}']):
+                stamp.write_text(data)
+                notify.monitor(cfg, inc, now * 60)
+                self.assertIn('delivery:demo-a', inc.state['incidents'])
+                self.assertIn('archive-clock', inc.state['incidents'])
+            notify.save_json(stamp, {'at': 295})
+            notify.monitor(cfg, inc, 300)
+            self.assertNotIn('archive-clock', inc.state['incidents'])
+
     def test_missing_error_series_is_unknown_and_zero_can_recover(self):
         config = dict(self.config, checks=['errors'])
         incidents = notify.Incidents(self.state, config, self.telegram)

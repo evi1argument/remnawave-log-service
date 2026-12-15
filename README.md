@@ -61,3 +61,7 @@ For S3 or Google Drive, follow the [manual installation guide (RU)](docs/INSTALL
 Xray access logs can include client IP addresses, destinations, and numeric account IDs. Limit who can read them, set retention for both Loki and the archive, and keep the private age key off the collector. [Security policy](SECURITY.md)
 
 Linux CI checks TLS log delivery, Grafana dashboards, and a local encrypted archive round trip. Validate live S3 or Google Drive access and existing Grafana database migrations in your own environment. [Releases](https://github.com/evi1argument/remnawave-log-service/releases)
+
+## Storage limits
+
+The Compose files cap each container's own Docker logs at three 10 MiB files. Loki search, Vector queues and archived Xray data use separate storage. Keep the local archive outside the spool and keep the spool outside the archive. Local expiry only removes completed segments in the current naming format. Review older files separately. See [storage settings](docs/INSTALLATION.md).

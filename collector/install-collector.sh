@@ -69,7 +69,10 @@ case "$BACKEND" in
     ask RCLONE_REMOTE "$(loc 'rclone remote:path' "rclone remote:path")" "gdrive:remnawave-logs" ;;
   local)
     ask LOCAL_DIR             "$(loc 'Local archive directory' "Каталог архива на коллекторе")" "$DST/archive/store"
-    ask LOCAL_RETENTION_DAYS  "$(loc 'Local retention in days (0 keeps all archives)' "Retention локально, дней (0=не чистить)")" "180" ;;
+    ask LOCAL_RETENTION_DAYS  "$(loc 'Local retention in days (0 keeps all archives)' "Retention локально, дней (0=не чистить)")" "180"
+    [[ "$LOCAL_RETENTION_DAYS" =~ ^(0|[1-9][0-9]{0,5})$ ]] || {
+      echo "$(loc 'Invalid local retention period' 'Некорректный срок хранения архива')" >&2; exit 1
+    } ;;
   *) echo "$(loc "Unsupported backend: $BACKEND" "Неизвестный тип архива: $BACKEND")"; exit 1 ;;
 esac
 

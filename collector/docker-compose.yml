@@ -3,6 +3,9 @@ services:
     image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
     container_name: logcollector-loki
     restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     command: -config.file=/etc/loki/loki-config.yaml
     volumes:
       - ./loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
@@ -15,6 +18,9 @@ services:
     image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
     container_name: logcollector-grafana
     restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     environment:
       - GF_SECURITY_ADMIN_USER=admin
       - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:?set GF_ADMIN_PASSWORD in .env}
@@ -34,6 +40,9 @@ services:
     image: timberio/vector:0.61.0-alpine@sha256:3bb7ed5152910ed51729e256937b1d8a4bf67ff624e9d565e8e5877bffd015c7
     container_name: logcollector-vector
     restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     volumes:
       - ./vector/vector.aggregator.yaml:/etc/vector/vector.yaml:ro
       - ./vector/tls:/tls:ro

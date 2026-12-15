@@ -62,6 +62,40 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in self.archived()], [b'first\n'])
         self.assertIn(hashlib.sha256(b'first\n').hexdigest(), self.archived()[0].name)
 
+    def test_expiry_keeps_legacy_partial_and_unrelated_files(self):
+        self.configure(extra='LOCAL_RETENTION_DAYS=7')
+        self.segment()
+        self.run_upload()
+        old = self.archived()[0]
+        keep = [old.with_name(n) for n in ('notes.txt', '00.log', 'custom.log.age', 'temp.part')]
+        for p in keep:
+            p.write_bytes(b'keep')
+        for p in keep + [old]:
+            os.utime(p, (time.time() - 7.5 * 86400,) * 2)
+        self.run_upload()
+        self.assertFalse(old.exists())
+        self.assertTrue(all(p.read_bytes() == b'keep' for p in keep))
+
+    def test_overlapping_paths_and_bad_age_are_rejected_before_claim(self):
+        src = self.segment()
+        for setting in (f'LOCAL_DIR={self.spool}/store', f'LOCAL_DIR={self.base}',
+                        'LOCAL_RETENTION_DAYS=bad', 'LOCAL_RETENTION_DAYS=-1'):
+            self.configure(extra=setting)
+            self.run_upload(False)
+            self.assertTrue(src.exists())
+
+    def test_corrupt_copy_cannot_consume_spool(self):
+        tools = self.base / 'tools'
+        tools.mkdir()
+        fake = tools / 'cp'
+        fake.write_text('#!/bin/sh\nprintf corrupt > "$3"\n')
+        fake.chmod(0o755)
+        self.env['PATH'] = str(tools) + ':' + os.environ['PATH']
+        self.segment()
+        self.run_upload(False)
+        self.assertEqual(self.pending()[0].read_bytes(), b'first\n')
+        self.assertEqual(self.archived(), [])
+
     def test_open_inode_deferred_then_complete(self):
         path = self.segment()
         with path.open('ab', buffering=0) as writer:

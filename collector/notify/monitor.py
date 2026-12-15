@@ -277,11 +277,16 @@ def loki(query, now):
     data = payload['data']
     if payload['status'] != 'success' or data['resultType'] != 'vector':
         raise ValueError('Expected a Loki vector result')
+    if not isinstance(data['result'], list):
+        raise ValueError('Missing Loki series')
     values = {}
     for item in data['result']:
         node = item['metric']['node']
-        value = float(item['value'][1])
-        if not NODE.fullmatch(node) or not math.isfinite(value) or value < 0:
+        sample = item['value']
+        if not isinstance(sample, list) or len(sample) != 2 or not isinstance(sample[1], str):
+            raise ValueError('Invalid Loki sample')
+        value = float(sample[1])
+        if node in values or not NODE.fullmatch(node) or not math.isfinite(value) or value < 0:
             raise ValueError('Invalid Loki result')
         values[node] = value
     return values
@@ -342,11 +347,22 @@ def monitor(config, incidents, now):
         check('archive-job', not result, 'Archive job failed or could not be checked',
               'Сбой архивации или ошибка проверки')
         baseline = incidents.state.setdefault('archive_since', now)
-        last_success = read_json(ARCHIVE_SUCCESS, {}).get('at', baseline)
+        try:
+            stamp = read_json(ARCHIVE_SUCCESS, None)
+            last_success = baseline if stamp is None and not ARCHIVE_SUCCESS.exists() else stamp['at']
+            valid = (type(last_success) in (int, float) and 0 <= last_success <= now + 60)
+        except (OSError, ValueError, TypeError, KeyError):
+            valid = False
+        check('archive-clock', not valid, 'Invalid archive success timestamp',
+              'Некорректная отметка успешной архивации')
         hours = config.get('archive_hours', 192)
-        check('archive-stale', now - last_success > hours * 3600,
-              f'No successful archive run within {hours} hours',
-              f'За {hours} ч. нет успешного запуска архивации')
+        if not valid:
+            checked.add('archive-stale')
+            incidents.unknown('archive-stale')
+        else:
+            check('archive-stale', now - last_success > hours * 3600,
+                  f'No successful archive run within {hours} hours',
+                  f'За {hours} ч. нет успешного запуска архивации')
     else:
         incidents.state.pop('archive_since', None)
 

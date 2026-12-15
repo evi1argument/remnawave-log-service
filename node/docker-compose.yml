@@ -3,6 +3,9 @@ services:
     image: timberio/vector:0.61.0-alpine@sha256:3bb7ed5152910ed51729e256937b1d8a4bf67ff624e9d565e8e5877bffd015c7
     container_name: logship-vector
     restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     volumes:
       - ./collector.crt:/tls/collector.crt:ro
       - ./vector.yaml:/etc/vector/vector.yaml:ro
