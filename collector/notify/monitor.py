@@ -362,12 +362,6 @@ def monitor(config, incidents, now):
                                             'archive-upload.service').stdout.strip() == 'success')
         running = local_check(lambda: command('systemctl','show','--value','--property=ActiveState',
                                               'archive-upload.service').stdout.strip() in ('activating','active'))
-        if running:
-            checked.add('archive-job')
-            incidents.unknown('archive-job')
-        else:
-            check('archive-job', not result, 'Archive job failed or could not be checked',
-                  'Сбой архивации или ошибка проверки')
         baseline = incidents.state.setdefault('archive_since', now)
         try:
             stamp = read_json(ARCHIVE_SUCCESS, None)
@@ -375,6 +369,17 @@ def monitor(config, incidents, now):
             valid = (type(last_success) in (int, float) and 0 <= last_success <= now + 60)
         except (OSError, ValueError, TypeError, KeyError):
             valid = False
+        previous_job=incidents.state['incidents'].get('archive-job')
+        if running:
+            checked.add('archive-job')
+            incidents.unknown('archive-job')
+        elif not result:
+            check('archive-job',True,'Archive job failed or could not be checked','Сбой архивации или ошибка проверки')
+        elif previous_job and (not valid or not stamp or last_success <= previous_job['opened']):
+            # A successful no-op must not resolve an earlier failed upload.
+            check('archive-job',True,'Waiting for a verified archive batch','Ожидается подтверждение новой выгрузки')
+        else:
+            check('archive-job',False,'Archive upload verified','Выгрузка подтверждена')
         check('archive-clock', not valid, 'Invalid archive success timestamp',
               'Некорректная отметка успешной архивации')
         hours = config.get('archive_hours', 192)
@@ -442,6 +447,8 @@ def monitor(config, incidents, now):
                                        if k.startswith('pipeline:') and not k.startswith('pipeline:marker-')}
             for name in sorted(keys):
                 reason=quality.description(name,lang)
+                if name in snap['issues']:
+                    reason+=' · '+str(snap['issues'][name])
                 check('pipeline:'+name,name in snap['issues'],reason,reason,pending=60)
     if {'delivery', 'traffic', 'errors','pipeline'}.intersection(enabled):
         check('query-loki', query_failed, 'Loki log query failed', 'Ошибка запроса к логам Loki')
@@ -490,7 +497,7 @@ def configure(path, language):
     if 'archive' in checks:
         config['archive_hours'] = int(ask(tr('Maximum hours since a successful archive run',
                                             'Допустимое время без успешной архивации, ч.'),
-                                         previous.get('archive_hours', 192)))
+                                         previous.get('archive_hours', 4)))
     if {'delivery', 'traffic', 'pipeline'}.intersection(checks):
         if 'delivery' in checks:
             prompt = tr('Node labels with active delivery timers (comma separated)',
@@ -536,7 +543,9 @@ def main():
             snap=read_json(STATE.with_name('pipeline.json'),{})
             if not 0 <= time.time()-snap.get('at',0)<180:
                 parser.exit(1,'No fresh pipeline snapshot. Enable pipeline checks.\n')
-            Telegram(config).send(html.escape(quality.summary(snap,args.lang)))
+            report=html.escape(quality.summary(snap,args.lang))
+            for start in range(0,len(report),3500):
+                Telegram(config).send(report[start:start+3500])
             return
         if args.action == 'status':
             for key in read_json(STATE,{}).get('incidents',{}):

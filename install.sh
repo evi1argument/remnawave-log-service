@@ -70,7 +70,8 @@ usage() {
   sudo bash install.sh --lang ru statusboard  Мониторинг доступности
   sudo bash install.sh --lang ru doctor       Диагностика
   sudo bash install.sh --lang ru notify       Настроить уведомления Telegram
-  sudo bash install.sh --lang ru notify status|test|disable
+  sudo bash install.sh --lang ru notify status|test|report|disable
+  sudo bash install.sh --lang ru notify ack ID
   sudo bash install.sh --lang ru notify watchdog|heartbeat|beszel
   sudo bash install.sh --lang ru notify watchdog-disable|heartbeat-disable|beszel-disable|beszel-url
 
@@ -89,7 +90,8 @@ Usage: Remnawave Log Service
   sudo bash install.sh statusboard  Set up local availability monitoring
   sudo bash install.sh doctor       Check dependencies and services
   sudo bash install.sh notify       Configure Telegram alerts
-  sudo bash install.sh notify status|test|disable
+  sudo bash install.sh notify status|test|report|disable
+  sudo bash install.sh notify ack ID
   sudo bash install.sh notify watchdog|heartbeat|beszel
   sudo bash install.sh notify watchdog-disable|heartbeat-disable|beszel-disable|beszel-url
   sudo bash install.sh --lang ru    Open the menu in Russian

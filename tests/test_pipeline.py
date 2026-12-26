@@ -94,6 +94,7 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore.restore(rec,self.root,self.root/'dest2')
 
+    @patch.object(quality,'last_timestamp',return_value={'demo':1780000000})
     @patch.object(quality,'telemetry',return_value={})
     @patch.object(quality,'counts',return_value={'demo':1})
     def test_gap_survives_empty_batch(self,*mocks):

@@ -56,6 +56,8 @@ docker run -d --name "$tag-agent" --network "container:$tag" "${opts[@]}" \
 verify(){
  for i in $(seq 1 40); do
   if grep -qR -F "$1" "$work/spool/demo" 2>/dev/null; then return; fi
+  # The disk reader may retain the tail of an idle stream until its next write.
+  printf 'probe-%s-%d\n' "$1" "$i" >>"$work/logs/access.log"
   sleep 1
  done
  echo "Timed out waiting for $1" >&2
@@ -84,7 +86,6 @@ sleep 2
 produce after
 docker unpause "$tag" >/dev/null
 # Keep the stream live while the queue drains.
-for i in {1..5}; do echo "probe-$i" >>"$work/logs/access.log"; sleep 1; done
 verify test-after-0100
 test ! -d "$work/spool/spoofed"
 for side in before after; do seq -f "test-$side-%04g" 100; done | sort > "$work/expected"

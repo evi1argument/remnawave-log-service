@@ -14,6 +14,16 @@ OPEN=build_opener(ProxyHandler({}))
 
 def counts(selector, window, now):
     query='sum by(node) (count_over_time({'+selector+'}['+window+']))'
+    return vector(query,now)
+
+
+def last_timestamp(selector,now):
+    query=('max by(node) (max_over_time({'+selector+
+           '} | label_format ts="{{unixEpoch __timestamp__}}" | unwrap ts | __error__="" [5m]))')
+    return vector(query,now)
+
+
+def vector(query,now):
     params=urlencode(dict(query=query,time=str(int(now*1_000_000)*1000)))
     with OPEN.open(QUERY+params,timeout=8) as response:
         payload=json.load(response)
@@ -105,9 +115,11 @@ def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
     canary=counts('service="log-service",stream="canary"','5m',now)
     access=counts('service="xray",stream="access"','10m',now)
     errors=counts('service="xray",stream="error"','5m',now)
+    markers=last_timestamp('service="log-service",stream="canary"',now)
+    events=last_timestamp('service="xray",stream="access"',now)
     # Compare one complete ingestion hour per hour. Keep holes across empty runs.
     target=hour-delay_hours*3600
-    if previous.get('target')!=target:
+    if previous.get('target')!=target or set(previous.get('comparison',{}))!=set(nodes):
         comparison=counts('service="xray"','1h',target+3599.999)
         state['comparison']={n:comparison.get(n,0) for n in nodes}
     else:
@@ -123,10 +135,14 @@ def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
                 latest=max(latest,int(f.stat().st_mtime))
         row={'access':access.get(node,0),'markers':canary.get(node,0),'errors':errors.get(node,0),
              'last_write':latest,'loki':state['comparison'][node],'verified':coverage(root,node,target)}
+        old=previous.get('nodes',{}).get(node,{})
+        row['last_access']=events.get(node,old.get('last_access',0))
+        row['last_marker']=markers.get(node,old.get('last_marker',0))
+        row['difference']=abs(row['loki']-row['verified'])
         state['nodes'][node]=row
         if row['access'] and now-latest>600:
             state['issues']['spool-'+node]=1
-        if row['loki'] and not row['verified']:
+        if row['loki']>row['verified']:
             state['gaps'][node+'/'+str(target)]=row['loki']
         if row['verified'] and row['verified']!=row['loki']:
             state['issues']['difference-'+node]=abs(row['verified']-row['loki'])
@@ -134,19 +150,24 @@ def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
         node,stamp=key.split('/')
         if node in nodes and coverage(root,node,int(stamp))>=state['gaps'][key]:
             del state['gaps'][key]
+    for node,row in state['nodes'].items():
+        row['gap']=sum(k.startswith(node+'/') for k in state['gaps'])
     if state['gaps']:
         state['issues']['gaps']=len(state['gaps'])
     # Aggregate once per closed hour. Avoid a daily raw Loki scan every minute.
-    if previous.get('target') != target or 'daily' not in previous:
+    if previous.get('target') != target or set(previous.get('daily',{}))!=set(nodes) or previous.get('gaps')!=state['gaps']:
         daily={}
         for node in nodes:
-            totals={'lines':0,'bytes':0,'duplicates':0,'hours':0}
+            totals={'lines':0,'bytes':0,'duplicates':0,'hours':0,'measured':0,'segments':0}
             for h in range(target-23*3600,target+1,3600):
                 paths=list((root/'receipts/raw'/node).glob(hour_path(h)+'.segment.*.json'))
                 if paths:
                     totals['hours']+=1
                 for path in paths:
                     data=json.loads(path.read_bytes())
+                    totals['segments']+=1
+                    if 'duplicates' in data:
+                        totals['measured']+=1
                     for key in ('lines','bytes','duplicates'):
                         totals[key]+=data.get(key,0)
             daily[node]=totals
@@ -158,18 +179,26 @@ def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
 
 def summary(data,lang='en'):
     ru=lang=='ru'
-    lines=['Логирование · 10 мин' if ru else 'Log delivery · 10 min']
+    def stamp(t):
+        return dt.datetime.fromtimestamp(t,dt.timezone.utc).strftime('%d.%m %H:%M') if t else '—'
+    lines=['Логирование · UTC' if ru else 'Log delivery · UTC',
+           'Нода · за 10 мин · вход · метка · файл' if ru else 'Node · 10m · access · marker · file']
     for node,r in data['nodes'].items():
-        lines.append(f"{node}  ·  {r['access']}  ·  "+('метки' if ru else 'markers')+f" {r['markers']}")
+        lines.append(' · '.join([node,str(r['access'])]+[stamp(r.get(k)) for k in ('last_access','last_marker','last_write')]))
+    lines.append(('Loki / архив · ' if ru else 'Loki / archive · ')+stamp(data['target']))
+    for node,r in data['nodes'].items():
+        lines.append(f"{node}  {r['loki']} / {r['verified']}")
     batch=data.get('batch',{})
     lines.append(('Архив' if ru else 'Archive')+f"  ✓ {batch.get('verified','—')}  × {batch.get('failed','—')}")
     lines.append(('В очереди' if ru else 'Pending')+f"  {data['pending']}")
     lines.append(('Пробелы' if ru else 'Gaps')+f"  {len(data['gaps'])}")
+    for key in data['issues']:
+        lines.append(description(key,lang))
     return '\n'.join(lines)
 
 
 def description(name,lang):
-    node=name.rsplit('-',1)[-1]
+    node=name.partition('-')[2]
     choices=[
         ('pending','Old unverified segments','В очереди есть просроченные сегменты'),
         ('metrics','Vector metrics unavailable','Метрики Vector недоступны'),
@@ -178,7 +207,7 @@ def description(name,lang):
         ('component_discarded','Dropped events','Vector отбросил записи'),
         ('spool-','Loki active, no file writes for 10 min','В Loki есть трафик, файл не обновлялся 10 минут'),
         ('difference-','Archive count differs from Loki','Число строк архива отличается от Loki'),
-        ('gaps','Missing hourly receipts','Нет квитанций за ожидаемые часы')]
+        ('gaps','Hourly receipts missing or incomplete','Отсутствуют или неполны квитанции за час')]
     for prefix,en,ru in choices:
         if name.startswith(prefix):
             return (ru if lang=='ru' else en)+(' · '+node if '-' in name else '')

@@ -65,6 +65,7 @@ while IFS= read -r -d '' f; do
 done < "$WORK/candidates"
 
 find "$PENDING" -type f -name '*.log' -print0 > "$WORK/pending"
+expected=$(tr -cd '\000' <"$WORK/pending" | wc -c)
 n=0; failed=0; deferred=0; consecutive=0
 while IFS= read -r -d '' f; do
   if fuser -s "$f" 2>"$WORK/fuser-error"; then
@@ -117,7 +118,7 @@ done < "$WORK/pending"
 find "$PENDING" -depth -mindepth 1 -type d -empty -delete
 backend_retention || { echo "Retention FAILED" >&2; failed=$((failed+1)); }
 echo "archive-upload [$BACKEND]: $n archived, $failed failed, $deferred open segments deferred"
-printf '{"at":%s,"verified":%d,"failed":%d,"deferred":%d}\n' "$(date +%s)" "$n" "$failed" "$deferred" > "$WORK/batch"
+printf '{"at":%s,"expected":%d,"verified":%d,"failed":%d,"deferred":%d}\n' "$(date +%s)" "$expected" "$n" "$failed" "$deferred" > "$WORK/batch"
 mv "$WORK/batch" "$BASE/archive-state/batch.json"
 [ "$failed" -eq 0 ] || exit 1
 if [ "$n" -gt 0 ] && [ "$deferred" -eq 0 ]; then
