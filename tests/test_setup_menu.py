@@ -32,7 +32,7 @@ class SetupMenuTest(unittest.TestCase):
         result = self.run_menu("--help")
         self.assertEqual(result.returncode, 0)
         self.assertIn("respective hosts", result.stdout)
-        self.assertIn("notify status|test|disable", result.stdout)
+        self.assertIn("notify status|test|report|disable", result.stdout)
 
     def test_version_matches_the_release_file(self):
         root = Path(__file__).resolve().parents[1]
