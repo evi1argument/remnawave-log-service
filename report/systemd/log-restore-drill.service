@@ -1,0 +1,12 @@
+[Unit]
+Description=Read-only verification of an archived log hour on a trusted host
+ConditionPathExists=%h/.config/log-restore-drill/env
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=%h/.config/log-restore-drill/env
+WorkingDirectory=%h/remnawave-log-service
+ExecStart=/usr/bin/python3 -B report/drill.py --receipts %h/receipts --node ${NODE} --bucket ${BUCKET} --endpoint ${ENDPOINT} --identity %h/.config/age/keys.txt --work %h/restore-work
+NoNewPrivileges=yes
+TimeoutStartSec=30min

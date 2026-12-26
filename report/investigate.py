@@ -22,6 +22,7 @@ PAT = (r'from (?:(?:tcp|udp):)?(?P<source_ip>\[[0-9a-fA-F:.]+\]|[0-9.]+):[0-9]+ 
        r'accepted (?P<proto>[a-z0-9]+):(?P<dest>.+):(?P<dport>[0-9]+) '
        r'\[(?P<inbound>[^\]]+) -> (?P<outbound>[^\]]+)\](?: email: (?P<tid>[0-9]+)\b)?')
 ACCESS = re.compile(PAT)
+ARCHIVED = re.compile(r'[0-9]{2}(?:\.segment\.[a-zA-Z0-9]+\.[0-9a-f]{64})?\.log')
 STAMP = re.compile(r'^(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d)(?:\.(\d+))?')
 UTC = timezone.utc
 NS = 10**9
@@ -130,6 +131,8 @@ def archive_index(root,start,end,pattern,expected,receipts=False):
                 if path.is_symlink() or root.resolve() not in path.resolve().parents:
                     raise ValueError('unsafe archive path')
                 key=path.relative_to(root).as_posix()
+                if not receipts and not ARCHIVED.fullmatch(path.name):
+                    continue
                 if receipts:
                     receipt=json.loads(path.read_bytes())
                     if receipt['key']+'.json'!='raw/'+key or not receipt.get('verified_at'):
@@ -173,7 +176,7 @@ def archives(root, start, end, node, counts):
         name, year, month, day, leaf = f.relative_to(root).parts
         if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}',name) or not re.fullmatch(node,name) or f.is_symlink() or root.resolve() not in f.resolve().parents:
             continue
-        if not re.fullmatch(r'[0-9]{2}(?:\.segment\.[a-zA-Z0-9]+\.[0-9a-f]{64})?\.log',leaf):
+        if not ARCHIVED.fullmatch(leaf):
             continue
         hour = datetime(int(year),int(month),int(day),int(leaf[:2]),tzinfo=UTC)
         t = int(hour.timestamp())*NS

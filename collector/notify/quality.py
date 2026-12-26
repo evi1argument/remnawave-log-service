@@ -178,6 +178,11 @@ def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
             row['sent_per_second']=round(max(0,row.get('component_sent_events_total',0)
                                           -prev.get('component_sent_events_total',0))/elapsed,2)
         pct=100*row.get('buffer_size_bytes',0)//row['buffer_max_size_bytes']
+        if row.get('buffer_size_bytes',0) and row.get('component_sent_events_total',0)==prev.get('component_sent_events_total',0):
+            since=previous.get('stalled_'+name,now)
+            state['stalled_'+name]=since
+            if now-since>=600:
+                state['issues']['stalled-'+name]=int((now-since)//60)
         if pct>=80:
             state['issues']['buffer-'+name]=pct
         for key in ('component_errors_total','component_discarded_events_total'):
@@ -283,6 +288,7 @@ def description(name,lang):
         ('loki-retention','Loki retention overdue','Очистка Loki задерживается'),
         ('pending','Old unverified segments','В очереди есть просроченные сегменты'),
         ('metrics','Vector metrics unavailable','Метрики Vector недоступны'),
+        ('stalled-','No delivery from nonempty buffer, min','Буфер не пуст, отправки нет, мин'),
         ('buffer-','Vector buffer above 80%','Буфер Vector заполнен на 80% или больше'),
         ('component_errors','Vector sink errors','Ошибка выхода Vector'),
         ('component_discarded','Dropped events','Vector отбросил записи'),

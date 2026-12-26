@@ -28,7 +28,7 @@ Before installing, restrict collector TCP/6000 to your node addresses at the pro
 Clone the stable release on the collector and on each node.
 
 ```bash
-git clone --branch v1.3.0 https://github.com/evi1argument/remnawave-log-service.git
+git clone --branch main https://github.com/evi1argument/remnawave-log-service.git
 cd remnawave-log-service
 ```
 
@@ -45,20 +45,21 @@ Run `sudo bash install.sh --lang en` for English or `sudo bash install.sh --lang
 ssh -N -L 3000:127.0.0.1:3000 root@COLLECTOR
 ```
 
-Open `http://127.0.0.1:3000` and sign in as `admin`. The password is in `/opt/logcollector/.env` on the collector. Open **Remnawave Logs → Log search** and check for a recent entry from the node.
+Open `http://127.0.0.1:3000` and sign in as `admin`. The password is in `/opt/logcollector/.env` on the collector. Open **Remnawave Logs → Журнал соединений** and check for a recent entry from the node.
 
 For S3 or Google Drive, follow the [manual installation guide (RU)](docs/INSTALLATION.md). For an existing setup, use the [upgrade guide (RU)](docs/UPGRADING.md).
 
 ## Search and monitor
 
-- **Search Xray logs.** Use **Fleet overview** to see activity by node and **Log search** to filter by node, IP address, user ID, or destination. The command-line report supports account lookup on Remnawave 2.x and 3.x. [Report examples (RU)](report/README.md)
+- **Search Xray logs.** Use **Fleet overview** to see activity by node and **Журнал соединений** to filter by node, IP address, user ID, or destination. The command-line report supports account lookup on Remnawave 2.x and 3.x. [Report examples (RU)](report/README.md)
 - **Check log delivery.** Each enabled node can write a test line once a minute. Query Loki to see which nodes are still sending records, even when nobody is connected to the VPN. [Log delivery setup (RU)](docs/LOG-DELIVERY.md)
 - **Send alerts to Telegram.** On the collector, run `sudo bash install.sh notify` from a checkout that includes `collector/notify/`. Select the checks you want and enter the destination chat. [Telegram setup (RU)](docs/TELEGRAM.md)
 - **Check node availability.** Statusboard can report what the panel sees or run an actual VPN request from a separate client. [Statusboard setup](statusboard/README.md)
+- **Verify the archive.** The hourly job processes settled files. Compare Loki counts with upload receipts and restore a sample hour. [Archive verification and per-node certificates (RU)](docs/OPERATIONS.md)
 
 ## Log access and project checks
 
-Xray access logs can include client IP addresses, destinations, and numeric account IDs. Limit who can read them, set retention for both Loki and the archive, and keep the private age key off the collector. [Security policy](SECURITY.md)
+Xray records the address seen by the node. It may belong to a bridge or a NAT gateway. Logs can include source addresses, destinations, and numeric account IDs. Limit who can read them, set retention for both Loki and the archive, and keep the private age key off the collector. [Security policy](SECURITY.md)
 
 Linux CI checks TLS log delivery, Grafana dashboards, and a local encrypted archive round trip. Validate live S3 or Google Drive access and existing Grafana database migrations in your own environment. [Releases](https://github.com/evi1argument/remnawave-log-service/releases)
 

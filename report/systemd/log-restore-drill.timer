@@ -1,0 +1,10 @@
+[Unit]
+Description=Check archived log integrity monthly on a trusted host
+
+[Timer]
+OnCalendar=monthly
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

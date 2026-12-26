@@ -13,3 +13,9 @@ collector/archive/store/
 *.age
 *.tsv
 __pycache__/
+
+# Private deployment files
+bridges.json
+peers.json
+archive-state/
+identity/

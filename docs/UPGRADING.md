@@ -1,5 +1,50 @@
 # Обновление и надёжность
 
+## Переход на 1.4.0 из main
+
+Не запускайте установщик поверх действующей системы. Сначала сохраните закрытую копию конфигураций, сертификатов, каталогов `spool` и `archive-state`, а также томов и базы Grafana. Проверьте свободное место и текущую очередь. Для примеров ниже нужны Python 3.10+, `psmisc`, `util-linux`, `curl`, а для шифрования — `age`. Выполняйте от root из проверенной копии исходников.
+
+1. Убедитесь, что Vector и архиватор могут работать с каталогом `spool` в режиме 0700. Штатный контейнер пишет от root. Если задали другой UID, сначала проверьте владельца через `docker inspect`. Ограничьте доступ к каталогу, включая уже записанные файлы.
+2. Запланируйте окно между выгрузками. Проверьте, что служба завершилась и нет необработанных сегментов предыдущей версии. Сохраните параметры `archive.conf`. Для S3 сверьте поддержку PUT и HEAD по [инструкции](OPERATIONS.md). При несовместимом формате ключей или другой структуре очереди сначала проверьте миграцию на копии.
+
+```bash
+systemctl is-active archive-upload.service
+systemctl list-timers archive-upload.timer
+cd /opt/logcollector
+stat -c '%U %G %a' spool
+find spool/.archive-pending -type f -name '*.log' | wc -l
+```
+
+3. Для штатной установки с пустой очередью и остановленной службой вернитесь в каталог исходников и обновите скрипты. Не меняйте текущий интервал до первой успешной проверки.
+
+```bash
+set -eu
+base=/opt/logcollector
+test "$(systemctl show -p ActiveState --value archive-upload.service)" = inactive
+chmod 700 "$base/spool"
+install -m 700 collector/archive/{archive-upload.sh,ledger.py} "$base/archive/"
+install -m 600 collector/archive/backends/*.sh "$base/archive/backends/"
+install -d -m 700 "$base/report"
+install -m 700 report/{investigate.sh,investigate.py,restore.py,drill.py,render.py} "$base/report/"
+install -m 600 report/README.md "$base/report/"
+systemctl start archive-upload.service
+cat "$base/archive-state/batch.json"
+```
+
+4. Сверьте число проверенных объектов, версию и контрольные суммы. В пустой партии такая проверка невозможна. Для перехода на почасовой запуск замените таймер.
+
+```bash
+sed 's/__ONCALENDAR__/hourly/' collector/systemd/archive-upload.timer > /etc/systemd/system/archive-upload.timer
+systemctl daemon-reload
+systemctl enable archive-upload.timer
+systemctl restart archive-upload.timer
+systemctl list-timers archive-upload.timer
+```
+
+5. Сопоставьте активные файлы с `collector/vector/vector.aggregator.yaml` и `node/vector/vector.agent.yaml`. Перенесите чтение `.1`, нормализацию суффикса и внутренние метрики. Сохраните действующие адреса, имена нод, пути и режим TLS. Проверьте `delaycompress` в `/etc/logrotate.d/remnanode`. Учитывайте, что на первой загрузке ранее неизвестный `.1` может быть прочитан повторно. Сначала проверьте коллектор, затем по одной ноде. Команды проверки Vector и переход на сертификаты приведены в [инструкции](OPERATIONS.md).
+6. Сохраните правки дашборда и замените `collector/grafana/provisioning/dashboards/log-search.json` в соответствующем каталоге установки. Проверьте в Grafana поиск UDP, строки без ID и исходный журнал. Для локальных подписей мостов следуйте [инструкции по поиску](../report/README.md).
+7. Обновите [монитор Telegram](TELEGRAM.md) через `sudo bash install.sh --lang ru notify`. Проверьте выбранные ноды, интервал и статус. При откате восстановите предыдущие конфигурации и версии контейнеров, оставьте незавершённые сегменты и квитанции до сверки обеих версий.
+
 ## С v1.2.0 на v1.3.0
 
 Релиз добавляет мастер установки и опциональный Statusboard. Для действующих
@@ -42,7 +87,7 @@ Statusboard](../statusboard/README.ru.md).
 - Ключ нового объекта: `raw/<node>/<YYYY/MM/DD>/<HH>.segment.<id>.<sha256>.log[.age]`.
   Разные сегменты одного часа, даже с одинаковыми байтами, не заменяют друг друга.
   Старые ключи остаются читаемыми; SHA-256 относится к исходным байтам до шифрования.
-- `age` работает во временном каталоге с правами 0700; локальная публикация — через
+- Шифротекст `age` сохраняется в закрытом каталоге до проверки. Локальная публикация идёт через
   временный файл и rename. Незавершённая загрузка не считается готовым локальным архивом.
 - Повторная установка сохраняет TLS-пару; неполная пара останавливает установку.
   Firewall должен успешно примениться до публикации приёмника. Vector проверяется до запуска.
