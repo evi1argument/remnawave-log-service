@@ -7,6 +7,7 @@ img="${VECTOR_IMAGE:-$(docker compose -f node/docker-compose.yml config --images
 work="$(mktemp -d /var/tmp/identity-test.XXXXXX)"
 tag="log-identity-${work##*.}"
 cleanup(){
+  docker unpause "$tag" >/dev/null 2>&1 || true
   docker rm -vf "$tag-agent" "$tag" >/dev/null 2>&1 || true
   rm -rf -- "$work"
 }
@@ -76,13 +77,17 @@ produce(){
 sleep 3
 produce before
 verify test-before-0100
+docker pause "$tag" >/dev/null
 cp "$work/logs/access.log" "$work/logs/access.log.1"
 : >"$work/logs/access.log"
 sleep 2
-seq -f 'test-after-%04g' 100 >>"$work/logs/access.log"
+produce after
+docker unpause "$tag" >/dev/null
+# Keep the stream live while the queue drains.
+for i in {1..5}; do echo "probe-$i" >>"$work/logs/access.log"; sleep 1; done
 verify test-after-0100
 test ! -d "$work/spool/spoofed"
 for side in before after; do seq -f "test-$side-%04g" 100; done | sort > "$work/expected"
-sort -u "$work"/spool/demo/*/*/*/*.log | cmp - "$work/expected"
+grep -h "^test-" "$work"/spool/demo/*/*/*/*.log | sort -u | cmp - "$work/expected"
 wc -l "$work"/spool/demo/*/*/*/*.log
 echo "Trusted peer, rejected missing/wrong cert, bound label, all 200 sequence numbers present"

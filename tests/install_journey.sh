@@ -42,6 +42,8 @@ test "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{en
 printf '%s\n' "$marker" >> /var/log/remnanode/access.log
 found=false
 for attempt in $(seq 1 60); do
+  # Exercise a running source even when the first event is alone in the disk buffer.
+  printf 'journey-access-%d\n' "$attempt" >>/var/log/remnanode/access.log
   if curl -fsSG --noproxy '*' --max-time 5 -H 'Cache-Control: no-cache' \
     --data-urlencode "start=$start_ns" --data-urlencode "end=$(date +%s%N)" \
     --data-urlencode 'query={service="xray",node="journey",stream="access"}' \
@@ -82,6 +84,7 @@ query_canary() {
 }
 canary_found=false
 for attempt in $(seq 1 55); do
+  printf 'journey-access-canary-%d\n' "$attempt" >>/var/log/remnanode/access.log
   if query_canary | jq -e --rawfile produced "$canary_file" '
       any(.data.result[]?.values[]?;
         . as [$ns, $line] | ($produced | split("\n") | index($line)) != null
@@ -115,4 +118,9 @@ find /opt/logcollector/spool/journey -type f -name '*.log' -exec touch -d '2 hou
 systemctl start archive-upload.service
 segment="$(find "$LOCAL_DIR" -name '*.age' -print -quit)"
 test -n "$segment"
-age --decrypt -i /tmp/log-service-journey.age "$segment" | grep -Fx synthetic-user-journey-marker
+mapfile -t receipts < <(find /opt/logcollector/archive-state/receipts -name '*.json')
+test "${#receipts[@]}" -ge 1
+python3 report/restore.py --store "$LOCAL_DIR" --dest /tmp/journey-verify --identity /tmp/log-service-journey.age "${receipts[@]}"
+grep -RhFx synthetic-user-journey-marker /tmp/journey-verify
+python3 report/restore.py --store "$LOCAL_DIR" --dest /tmp/journey-check --check-only --identity /tmp/log-service-journey.age "${receipts[@]}"
+test -z "$(find /tmp/journey-check -type f -print -quit)"
