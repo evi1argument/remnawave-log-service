@@ -57,11 +57,24 @@ verify(){
   if grep -qR -F "$1" "$work/spool/demo" 2>/dev/null; then return; fi
   sleep 1
  done
- for n in "$tag" "$tag-agent";do docker logs --tail 16 "$n"; pid=$(docker inspect -f '{{.State.Pid}}' "$n"); nsenter -t "$pid" -n curl -fsS http://127.0.0.1:9598/metrics | grep -E '^vector_component_(received|sent)_events_total' || true;done
+ echo "Timed out waiting for $1" >&2
+ for n in "$tag" "$tag-agent"; do
+   docker logs --tail 16 "$n"
+ done
+ for port in 9598 9599; do
+   nsenter -t "$pid" -n curl -fsS "http://127.0.0.1:$port/metrics" |
+     grep -E '^vector_(component_(received|sent)_events_total|buffer_size_bytes)' || true
+ done
  exit 1
 }
+produce(){
+  for i in $(seq 1 10); do
+    seq -f "test-$1-%04g" "$((i*10-9))" "$((i*10))" >>"$work/logs/access.log"
+    sleep 0.5
+  done
+}
 sleep 3
-seq -f 'test-before-%04g' 100 > "$work/logs/access.log"
+produce before
 verify test-before-0100
 cp "$work/logs/access.log" "$work/logs/access.log.1"
 : >"$work/logs/access.log"
@@ -69,5 +82,7 @@ sleep 2
 seq -f 'test-after-%04g' 100 >>"$work/logs/access.log"
 verify test-after-0100
 test ! -d "$work/spool/spoofed"
-test "$(cat "$work"/spool/demo/*/*/*/*.log | sort -u |wc -l)" = 200
+for side in before after; do seq -f "test-$side-%04g" 100; done | sort > "$work/expected"
+sort -u "$work"/spool/demo/*/*/*/*.log | cmp - "$work/expected"
+wc -l "$work"/spool/demo/*/*/*/*.log
 echo "Trusted peer, rejected missing/wrong cert, bound label, all 200 sequence numbers present"
