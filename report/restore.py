@@ -20,8 +20,10 @@ def sha(path):
 
 def restore(receipt, store, dest, identity=None, bucket=None, endpoint=None, check=False):
     key=receipt['key']
-    if not re.fullmatch(r'raw/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}/\d{4}/\d\d/\d\d/\d\d\.segment\.[A-Za-z0-9]{8}\.[0-9a-f]{64}\.log(?:\.age)?',key):
+    if not re.fullmatch(r'raw/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}/\d{4}/\d\d/\d\d/\d\d(?:\.segment\.[A-Za-z0-9]{8}\.[0-9a-f]{64})?\.log(?:\.age)?',key):
         raise ValueError('unsupported segment name')
+    if '.segment.' in key and key.split('.segment.')[1].split('.')[1]!=receipt['sha256']:
+        raise ValueError('digest in object name does not match receipt')
     target=dest/key.removesuffix('.age')
     if dest.resolve() not in target.resolve().parents:
         raise ValueError('invalid output')

@@ -58,6 +58,22 @@ class Pipeline(unittest.TestCase):
         self.assertIn(b'Missing hour',result.stderr)
         self.assertFalse(result.stdout)
 
+    def test_legacy_receipt_and_output(self):
+        key='raw/demo/2026/01/02/12.log'
+        f=self.root/key
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b'original\n')
+        digest,_,lines,size=ledger.hashes(f)
+        rec=dict(key=key,lines=lines,stored_bytes=size,stored_sha256=digest,bytes=size,sha256=digest,verified_at=1)
+        receipt=self.root/'receipts'/(key+'.json')
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps(rec))
+        restore.restore(rec,self.root,self.root/'restored')
+        self.assertEqual((self.root/'restored'/key).read_bytes(),f.read_bytes())
+        stamp=report.when('2026-01-02T12:00:00Z',0)
+        rows=list(report.archive_index(self.root/'receipts',stamp,stamp+3600*report.NS,'.+','demo',True))
+        self.assertEqual(rows[0][1],[key])
+
     def test_metrics_and_levels(self):
         raw=('loki_request_duration_seconds_count{route="ready",status_code="503"} 12\n'
              'loki_request_duration_seconds_count{route="loki_api_v1_push",status_code="500"} 3\n'

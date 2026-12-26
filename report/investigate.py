@@ -126,12 +126,13 @@ def archive_index(root,start,end,pattern,expected,receipts=False):
         for n in names:
             prefix=n+'/'+hour
             files=[]
-            suffix='.segment.*.log*.json' if receipts else '*.log'
+            suffix='*.log*.json' if receipts else '*.log'
             for path in sorted(root.glob(prefix+suffix)):
                 if path.is_symlink() or root.resolve() not in path.resolve().parents:
                     raise ValueError('unsafe archive path')
                 key=path.relative_to(root).as_posix()
-                if not receipts and not ARCHIVED.fullmatch(path.name):
+                plain=path.name.removesuffix('.json').removesuffix('.age') if receipts else path.name
+                if not ARCHIVED.fullmatch(plain):
                     continue
                 if receipts:
                     receipt=json.loads(path.read_bytes())

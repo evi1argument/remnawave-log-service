@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import urlencode
@@ -255,6 +256,14 @@ def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
         state['daily']=daily
     else:
         state['daily']=previous['daily']
+    # Estimate only the runway of raw files during an archive outage, assuming
+    # yesterday's write rate. Loki and unrelated disk users can shorten it.
+    free=shutil.disk_usage(spool).free
+    rows=list(state['daily'].values())
+    volume=sum(r['bytes'] for r in rows)
+    state['free_bytes']=free
+    if volume and all(r['hours']==24 for r in rows):
+        state['raw_runway_hours']=free*24//volume
     return state
 
 
@@ -273,6 +282,11 @@ def summary(data,lang='en'):
     lines.append(('Архив' if ru else 'Archive')+f"  ✓ {batch.get('verified','—')}  × {batch.get('failed','—')}")
     lines.append(('В очереди' if ru else 'Pending')+f"  {data['pending']}")
     lines.append(('Пробелы' if ru else 'Gaps')+f"  {len(data['gaps'])}")
+    if 'raw_runway_hours' in data:
+        label='Запас под логи при остановке архива, ч' if ru else 'Raw log headroom if archiving stops, hours'
+        lines.append(label+' · '+str(data['raw_runway_hours']))
+    for name,row in data.get('metrics',{}).items():
+        lines.append(name+' · '+str(row.get('buffer_size_bytes',0)//1024)+' KiB · '+str(row.get('sent_per_second','—'))+'/s')
     for key in data['issues']:
         lines.append(description(key,lang))
     return '\n'.join(lines)
