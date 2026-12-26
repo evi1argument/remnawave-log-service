@@ -61,6 +61,59 @@ def telemetry():
     return metrics
 
 
+def utc(stamp):
+    return dt.datetime.fromtimestamp(stamp,dt.timezone.utc).strftime('%d.%m %H:%M UTC') if stamp else '—'
+
+
+def batch_text(batch,lang):
+    total=batch.get('expected')
+    verified=batch.get('verified',0)
+    todo=max(0,total-verified) if total is not None else '—'
+    done=f"{verified}/{total if total is not None else '—'}"
+    stamp=utc(batch.get('at'))
+    # Read the scheduled time if known. Never promise that a disabled timer will retry.
+    try:
+        retry=subprocess.check_output(['systemctl','show','archive-upload.timer',
+            '-p','NextElapseUSecRealtime','--value'],text=True,timeout=3,stderr=subprocess.DEVNULL).strip()
+    except (OSError,subprocess.SubprocessError):
+        retry=''
+    if lang=='ru':
+        return f"партия {stamp} · проверено {done} · осталось {todo} · таймер {retry or '—'}"
+    return f"batch {stamp} · verified {done} · remaining {todo} · timer {retry or '—'}"
+
+
+def level(key,value):
+    if key.startswith('buffer-'):
+        return 2 if value>=95 else 1
+    if key in ('pending','gaps') or key.startswith('difference-'):
+        return 3 if value>=10 else 2 if value>=3 else 1
+    return 1
+
+
+def loki_metrics():
+    with OPEN.open('http://127.0.0.1:3100/metrics',timeout=4) as response:
+        return parse_metrics(response.read().decode())
+
+
+def parse_metrics(raw):
+    result={}
+    for line in raw.splitlines():
+        if line.startswith('loki_request_duration_seconds_count{'):
+            if not re.search('status_code="5[0-9][0-9]"',line) or 'route="loki_api_v1_' not in line:
+                continue
+            key='http5xx'
+        elif line.startswith(('loki_ingester_wal_disk_full_failures_total','loki_ingester_wal_corruptions_total')):
+            key='wal'
+        elif line.startswith(('loki_ingester_wal_discarded_samples_total','loki_discarded_samples_total')):
+            key='discarded'
+        elif line.startswith('loki_compactor_apply_retention_last_successful_run_timestamp_seconds '):
+            key='retention'
+        else:
+            continue
+        result[key]=result.get(key,0)+int(float(line.rsplit(' ',1)[1]))
+    return result
+
+
 def hour_path(stamp):
     return dt.datetime.fromtimestamp(stamp,dt.timezone.utc).strftime('%Y/%m/%d/%H')
 
@@ -99,8 +152,31 @@ def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
         state['issues']['metrics']=1
         stats={}
     state['metrics']=stats
+    try:
+        counters=loki_metrics()
+    except (OSError,ValueError):
+        counters={}
+    if not counters:
+        state['issues']['loki-metrics']=1
+    state['loki_metrics']=counters
+    last=previous.get('loki_metrics',{})
+    if counters.get('retention') and now-counters['retention']>7200:
+        state['issues']['loki-retention']=1
+    for name in ('http5xx','discarded','wal'):
+        key='loki-'+name
+        delta=counters.get(name,0)-last.get(name,0)
+        if last and delta>0:
+            state[key]=now
+        else:
+            state[key]=previous.get(key,0)
+        if state[key] and now-state[key]<300:
+            state['issues'][key]=max(delta,1)
+    elapsed=now-previous.get('at',now)
     for name,row in stats.items():
         prev=previous.get('metrics',{}).get(name,{})
+        if prev and 0<elapsed<300:
+            row['sent_per_second']=round(max(0,row.get('component_sent_events_total',0)
+                                          -prev.get('component_sent_events_total',0))/elapsed,2)
         pct=100*row.get('buffer_size_bytes',0)//row['buffer_max_size_bytes']
         if pct>=80:
             state['issues']['buffer-'+name]=pct
@@ -200,6 +276,11 @@ def summary(data,lang='en'):
 def description(name,lang):
     node=name.partition('-')[2]
     choices=[
+        ('loki-metrics','Cannot read Loki metrics','Нет метрик Loki'),
+        ('loki-http5xx','Loki API returned 5xx','Ошибки 5xx у Loki'),
+        ('loki-wal','Loki WAL write failure','Ошибка журнала WAL в Loki'),
+        ('loki-discarded','Loki discarded samples','Loki отбросил записи'),
+        ('loki-retention','Loki retention overdue','Очистка Loki задерживается'),
         ('pending','Old unverified segments','В очереди есть просроченные сегменты'),
         ('metrics','Vector metrics unavailable','Метрики Vector недоступны'),
         ('buffer-','Vector buffer above 80%','Буфер Vector заполнен на 80% или больше'),
@@ -210,5 +291,5 @@ def description(name,lang):
         ('gaps','Hourly receipts missing or incomplete','Отсутствуют или неполны квитанции за час')]
     for prefix,en,ru in choices:
         if name.startswith(prefix):
-            return (ru if lang=='ru' else en)+(' · '+node if '-' in name else '')
+            return (ru if lang=='ru' else en)+(' · '+node if '-' in name and not name.startswith('loki-') else '')
     return name

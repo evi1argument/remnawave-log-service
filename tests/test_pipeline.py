@@ -37,6 +37,35 @@ class Pipeline(unittest.TestCase):
         self.assertIn(json.dumps(report.PAT),doc['panels'][1]['targets'][0]['expr'])
         self.assertNotIn('regexp',doc['panels'][2]['targets'][0]['expr'])
 
+    def test_plan_and_missing_segments(self):
+        stamp=report.when('2026-01-02T12:00:00Z',0)
+        prefix='raw/demo/2026/01/02/12.segment.'
+        for letter in 'ab':
+            key=prefix+letter*8+'.'+'1'*64+'.log.age'
+            receipt=self.root/(key+'.json')
+            receipt.parent.mkdir(parents=True,exist_ok=True)
+            receipt.write_text(json.dumps(dict(key=key,verified_at=1)))
+        rows=list(report.archive_index(self.root,stamp,stamp+7200*report.NS,'.+','demo',True))
+        self.assertEqual([len(x[1]) for x in rows],[2,0])
+        self.assertEqual(rows[1][0],'demo/2026/01/02/13')
+        cmd=[sys.executable,str(ROOT/'report/investigate.py'),'--from','2026-01-02T12:00:00Z',
+             '--to','2026-01-02T14:00:00Z','--offline','--expect','demo']
+        result=subprocess.run(cmd+['--plan','--receipts',str(self.root)],capture_output=True,check=True)
+        self.assertIn(b'missing',result.stdout)
+        self.assertIn(b'raw/demo/',result.stdout)
+        result=subprocess.run(cmd+['--archive',str(self.root)],capture_output=True)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn(b'Missing hour',result.stderr)
+        self.assertFalse(result.stdout)
+
+    def test_metrics_and_levels(self):
+        raw=('loki_request_duration_seconds_count{route="ready",status_code="503"} 12\n'
+             'loki_request_duration_seconds_count{route="loki_api_v1_push",status_code="500"} 3\n'
+             'loki_ingester_wal_disk_full_failures_total 0\n'
+             'loki_discarded_samples_total{reason="rate_limited"} 2\n')
+        self.assertEqual(quality.parse_metrics(raw),dict(wal=0,http5xx=3,discarded=2))
+        self.assertGreater(quality.level('buffer-loki',95),quality.level('buffer-loki',80))
+
     def test_exact_pagination(self):
         with patch.object(report,'LIMIT',3):
             def fetch(lo,hi):
@@ -94,6 +123,7 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore.restore(rec,self.root,self.root/'dest2')
 
+    @patch.object(quality,'loki_metrics',return_value={'wal':0})
     @patch.object(quality,'last_timestamp',return_value={'demo':1780000000})
     @patch.object(quality,'telemetry',return_value={})
     @patch.object(quality,'counts',return_value={'demo':1})
@@ -121,5 +151,7 @@ class Pipeline(unittest.TestCase):
         inc.state['incidents']['a']['ack']=True
         inc.check('a',True,'test',200000)
         self.assertEqual(tg.send.call_count,3)
+        inc.check('a',True,'test',200030,severity=2)
+        self.assertEqual(tg.send.call_count,4)
         inc.check('a',False,'test',200060)
         tg.recover.assert_called_once()

@@ -207,7 +207,7 @@ class Incidents:
             'recipient': fingerprint, 'incidents': {},
         }
 
-    def check(self, key, bad, title, now, pending=120, recovery_pending=0, delivery_now=None):
+    def check(self, key, bad, title, now, pending=120, recovery_pending=0, delivery_now=None, severity=1):
         if delivery_now is None:
             delivery_now = now
         incidents = self.state['incidents']
@@ -215,6 +215,10 @@ class Incidents:
             item = incidents.setdefault(key, {'opened': now, 'title': title})
             if not item.get('message_id') and not 0 <= now - item.get('observed', now) <= 150:
                 item['opened'] = now
+            if item.get('message_id') and severity>item.get('severity',1):
+                item.pop('ack',None)
+                item['remind_at']=0
+            item['severity']=severity
             item['observed'] = now
             item.pop('recovered', None)
             item.pop('last_good', None)
@@ -313,10 +317,10 @@ def monitor(config, incidents, now):
     enabled = config['checks']
     checked = set()
 
-    def check(key, bad, english, russian, pending=120):
+    def check(key, bad, english, russian, pending=120, severity=1):
         checked.add(key)
         incidents.check(key, bad, localized(lang, english, russian), now, pending,
-                        recovery_pending=60 if key.startswith('service-') else 0)
+                        recovery_pending=60 if key.startswith(('service-','pipeline:')) else 0,severity=severity)
 
     if 'services' in enabled:
         for name, probe in (
@@ -449,7 +453,11 @@ def monitor(config, incidents, now):
                 reason=quality.description(name,lang)
                 if name in snap['issues']:
                     reason+=' · '+str(snap['issues'][name])
-                check('pipeline:'+name,name in snap['issues'],reason,reason,pending=60)
+                if name in ('pending','gaps') and name in snap['issues']:
+                    oldest=min((int(k.split('/')[1]) for k in snap['gaps']),default=snap.get('oldest_pending',0))
+                    reason+=' · '+quality.utc(oldest)+' · '+quality.batch_text(snap.get('batch',{}),lang)
+                check('pipeline:'+name,name in snap['issues'],reason,reason,pending=60,
+                      severity=quality.level(name,snap['issues'].get(name,0)))
     if {'delivery', 'traffic', 'errors','pipeline'}.intersection(enabled):
         check('query-loki', query_failed, 'Loki log query failed', 'Ошибка запроса к логам Loki')
     for key in incidents.state['incidents'].keys() - checked:

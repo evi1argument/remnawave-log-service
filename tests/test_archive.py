@@ -161,12 +161,19 @@ class ArchiveTests(unittest.TestCase):
         pub = subprocess.check_output(['age-keygen', '-y', str(key)], text=True).strip()
         (self.base / 'public.key').write_text(pub)
         self.configure(encrypt='age', extra=f'AGE_PUBKEY_FILE={self.base}/public.key\n')
-        self.segment()
+        line=b'2026/01/02 12:03:00 from udp:192.0.2.1:42 accepted udp:example.org:53 [in -> out] email: 5\n'
+        self.segment(line,name='node/2026/01/02/12.log')
         self.run_upload()
         artifact = self.archived()[0]
         self.assertTrue(artifact.name.endswith('.age'))
         plain = subprocess.check_output(['age', '-d', '-i', str(key), str(artifact)])
-        self.assertEqual(plain, b'first\n')
+        self.assertEqual(plain,line)
+        result=subprocess.run(['python3',str(REPO/'report/drill.py'),'--receipts',
+                    str(self.base/'archive-state/receipts'),'--store',str(self.store),
+                    '--work',str(self.base),'--node','node','--hour','2026-01-02T12:00:00Z',
+                    '--identity',str(key)],capture_output=True,check=True)
+        self.assertIn(b'"access_matches": 1',result.stdout)
+        self.assertFalse(list(self.base.rglob('sample.tsv')))
         self.assertEqual(list(self.base.glob('.archive-work.*')), [])
         self.assertEqual(artifact.stat().st_mode & 0o077, 0)
 

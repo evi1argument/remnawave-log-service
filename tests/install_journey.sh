@@ -105,6 +105,7 @@ if ! "$canary_found"; then
   docker logs --tail 40 logcollector-vector
   exit 1
 fi
+python3 tests/rotation_journey.py
 # Close both producers before checking the complete spool and exercising the archive.
 for container in logship-vector logcollector-vector; do
   docker stop --time 70 "$container" >/dev/null

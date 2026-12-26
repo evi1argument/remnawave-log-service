@@ -105,6 +105,65 @@ def when(value, now):
     return int(dt.timestamp()*1_000_000)*1000
 
 
+def archive_index(root,start,end,pattern,expected,receipts=False):
+    """Return one row per required UTC hour, including holes and all late segments."""
+    root=root/'raw' if (root/'raw').is_dir() else root
+    if not root.is_dir():
+        raise ValueError('missing archive or receipt directory')
+    valid=r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}'
+    names=expected.split(',') if expected else [p.name for p in root.iterdir()
+        if p.is_dir() and re.fullmatch(valid,p.name) and not p.is_symlink()]
+    if re.fullmatch(valid,pattern) and not expected:
+        names=[pattern]
+    if not names or any(not re.fullmatch(valid,n) for n in names):
+        raise ValueError('supply --expect node1,node2')
+    names=sorted({n for n in names if re.fullmatch(pattern,n)})
+    if not names:
+        raise ValueError('no matching nodes')
+    for h in range(start//(3600*NS),(end-1)//(3600*NS)+1):
+        hour=datetime.fromtimestamp(h*3600,UTC).strftime('%Y/%m/%d/%H')
+        for n in names:
+            prefix=n+'/'+hour
+            files=[]
+            suffix='.segment.*.log*.json' if receipts else '*.log'
+            for path in sorted(root.glob(prefix+suffix)):
+                if path.is_symlink() or root.resolve() not in path.resolve().parents:
+                    raise ValueError('unsafe archive path')
+                key=path.relative_to(root).as_posix()
+                if receipts:
+                    receipt=json.loads(path.read_bytes())
+                    if receipt['key']+'.json'!='raw/'+key or not receipt.get('verified_at'):
+                        raise ValueError('receipt mismatch')
+                    key=key[:-5]
+                files.append('raw/'+key)
+            yield prefix,files
+
+
+def archive_plan(args,start,cut,end,out,counts):
+    if args.plan:
+        writer=csv.writer(out,delimiter='\t',lineterminator='\n')
+        writer.writerow(['source','hour_or_start','key_or_end'])
+    if start<cut:
+        root=args.receipts if args.plan else args.archive
+        if not root:
+            raise ValueError('supply --receipts or --archive for the cold part of this period')
+        for hour,keys in archive_index(root,start,cut,args.node,args.expect,args.plan):
+            if not keys:
+                counts['missing_hours']+=1
+                if args.plan:
+                    writer.writerow(['missing',hour,''])
+                else:
+                    print('Missing hour:',hour,file=sys.stderr)
+            if args.plan:
+                for key in keys:
+                    writer.writerow(['archive',hour,key])
+                    counts['segments']+=1
+    if args.plan and cut<end:
+        writer.writerow(['loki',iso(cut),iso(end)])
+    if not args.plan and counts['missing_hours'] and not args.allow_gaps:
+        raise ValueError('incomplete archive; inspect --plan or explicitly use --allow-gaps')
+
+
 def archives(root, start, end, node, counts):
     # Both raw/node/YYYY/MM/DD/HH.log and segmented restores are accepted.
     root = root/'raw' if (root/'raw').is_dir() else root
@@ -112,7 +171,9 @@ def archives(root, start, end, node, counts):
         raise ValueError('missing archive directory')
     for f in sorted(root.glob('*/*/*/*/*.log')):
         name, year, month, day, leaf = f.relative_to(root).parts
-        if not re.fullmatch(node,name) or f.is_symlink() or root.resolve() not in f.resolve().parents:
+        if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}',name) or not re.fullmatch(node,name) or f.is_symlink() or root.resolve() not in f.resolve().parents:
+            continue
+        if not re.fullmatch(r'[0-9]{2}(?:\.segment\.[a-zA-Z0-9]+\.[0-9a-f]{64})?\.log',leaf):
             continue
         hour = datetime(int(year),int(month),int(day),int(leaf[:2]),tzinfo=UTC)
         t = int(hour.timestamp())*NS
@@ -143,6 +204,12 @@ def search(args, out):
     filters = {k:re.compile(v) for k,v in [('tid',args.user),('source_ip',args.ip),
                ('dest',args.domain),('proto',args.protocol)] if v}
     cut = end if args.offline else min(end,max(start,now-args.hot_hours*3600*NS))
+    archive_plan(args,start,cut,end,out,counts)
+    if args.plan:
+        print(json.dumps(dict(counts),sort_keys=True),file=sys.stderr)
+        return
+    if args.expect:
+        args.node='('+'|'.join(n for n in args.expect.split(',') if re.fullmatch(args.node,n))+')'
     if cut > start and not args.archive:
         raise ValueError('range requires --archive DIR or explicit --hot-hours')
     def inputs():
@@ -193,6 +260,10 @@ def main():
     for key in ('ip','domain','protocol','user'):
         ap.add_argument('--'+key)
     ap.add_argument('--kind',choices=['identified','no_id','rejected','unparsed'])
+    ap.add_argument('--plan',action='store_true',help='show required objects and missing hours, without reading logs')
+    ap.add_argument('--receipts',type=Path,default=Path('/opt/logcollector/archive-state/receipts'))
+    ap.add_argument('--expect',help='comma-separated node names, including nodes with no objects')
+    ap.add_argument('--allow-gaps',action='store_true')
     ap.add_argument('--archive',type=Path)
     ap.add_argument('--offline',action='store_true')
     ap.add_argument('--hot-hours',type=int,default=int(os.environ.get('HOT_HOURS',720)))
@@ -203,8 +274,11 @@ def main():
     # argparse otherwise treats negative relative durations as optional arguments.
     args=ap.parse_args([' '+s if re.fullmatch(r'-\d+[smhd]',s) else s for s in sys.argv[1:]])
     args.start,args.to=args.start.strip(),args.to.strip()
-    if args.hot_hours <= 0 or args.offline and not args.archive:
+    if args.hot_hours <= 0 or args.offline and not (args.archive or args.plan):
         ap.error('check --hot-hours and --archive')
+    if args.expect and (not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(,[a-zA-Z0-9][a-zA-Z0-9_-]{0,63})*',args.expect)
+                        or not any(re.fullmatch(args.node,n) for n in args.expect.split(','))):
+        ap.error('invalid --expect or no matching --node')
     if args.out:
         with tempfile.NamedTemporaryFile('w',encoding='utf8',dir=args.out.parent,delete=False) as out:
             try:
