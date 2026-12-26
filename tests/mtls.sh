@@ -57,9 +57,10 @@ verify(){
   if grep -qR -F "$1" "$work/spool/demo" 2>/dev/null; then return; fi
   sleep 1
  done
- for n in "$tag" "$tag-agent";do docker logs --tail 8 "$n";done
+ for n in "$tag" "$tag-agent";do docker logs --tail 16 "$n"; pid=$(docker inspect -f '{{.State.Pid}}' "$n"); nsenter -t "$pid" -n curl -fsS http://127.0.0.1:9598/metrics | grep -E '^vector_component_(received|sent)_events_total' || true;done
  exit 1
 }
+sleep 3
 seq -f 'test-before-%04g' 100 > "$work/logs/access.log"
 verify test-before-0100
 cp "$work/logs/access.log" "$work/logs/access.log.1"

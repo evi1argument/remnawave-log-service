@@ -28,7 +28,7 @@ Statusboard](../statusboard/README.ru.md).
 
 ## Общие требования
 
-В Compose закреплены Vector **0.61.0**, Loki **3.7.10**, Grafana **13.3.1**.
+В Compose закреплены Vector **0.62.0**, Loki **3.7.10**, Grafana **13.3.1**.
 Это обновление исходников; загрузка репозитория сама по себе не меняет рабочие контейнеры.
 
 - Дисковые буферы по 512 МиБ на отправку агента и на каждый из двух выходов коллектора,
@@ -93,7 +93,7 @@ CI запускает синтаксические проверки Bash, рег
   метки `node/service/stream` сохраняем; IP, домены и user ID не переносим в индексные метки.
 - [Grafana CVE-2025-4123](https://grafana.com/security/security-advisories/cve-2025-4123/) —
   прежняя 11.4.0 предшествует исправлению этой XSS. Доступ Grafana остаётся через loopback/SSH.
-- Подтверждённые релизы: [Vector 0.61.0](https://github.com/vectordotdev/vector/releases/tag/v0.61.0),
+- Подтверждённые релизы: [Vector 0.62.0](https://github.com/vectordotdev/vector/releases/tag/v0.62.0),
   [Loki 3.7.10](https://github.com/grafana/loki/releases/tag/v3.7.10),
   [Grafana 13.3.1](https://github.com/grafana/grafana/releases/tag/v13.3.1).
 
