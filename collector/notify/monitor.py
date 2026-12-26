@@ -30,9 +30,10 @@ CHECKS = {
     'archive': ('Archive job and timer', 'Архиватор и его таймер'),
     'errors': ('Xray error.log volume', 'Число строк в error.log Xray'),
     'traffic': ('Fresh Xray log entries by node', 'Свежесть записей Xray по нодам'),
+    'pipeline': ('Delivery, spool, Vector buffers and archive coverage', 'Метки, очередь, буферы Vector и сверка архива'),
 }
 CANARIES = 'sum by (node) (count_over_time({service="log-service",stream="canary"}[5m]))'
-TRAFFIC = 'sum by (node) (count_over_time({service="xray"}[15m]))'
+TRAFFIC = 'sum by (node) (count_over_time({service="xray",stream="access"}[15m]))'
 ERRORS = (
     'sum by (node) (count_over_time({service="xray",stream="error"}[5m])) or on (node) '
     '(0 * sum by (node) (count_over_time({service="xray",stream="access"}[10m])))'
@@ -91,11 +92,13 @@ def validate(config):
     if not isinstance(nodes, list) or any(not isinstance(node, str) or not NODE.fullmatch(node)
                                           for node in nodes):
         raise ValueError('Invalid node label')
-    if {'delivery', 'traffic'}.intersection(checks) and not nodes:
+    if {'delivery', 'traffic', 'pipeline'}.intersection(checks) and not nodes:
         raise ValueError('Delivery and freshness checks require expected node labels')
     hours = config.get('archive_hours', 192)
     if type(hours) is not int or not 1 <= hours <= 8760:
         raise ValueError('Archive delay must be 1 to 8760 hours')
+    if type(config.get('delay_hours',4)) is not int or not 3 <= config.get('delay_hours',4) <= 8760:
+        raise ValueError('Invalid coverage delay')
     return config
 
 
@@ -216,7 +219,20 @@ class Incidents:
             item.pop('recovered', None)
             item.pop('last_good', None)
             if item.get('message_id'):
-                return True
+                if item.get('ack') or delivery_now < item.get('remind_at',item['opened']+14400):
+                    return True
+                if delivery_now < self.state.get('retry_at',0) or not self.remaining:
+                    return False
+                try:
+                    self.remaining -= 1
+                    self.telegram.send(card(self.language,title,item['opened']))
+                    item['remind_at'] = delivery_now+43200
+                    save_json(self.path,self.state)
+                    return True
+                except TelegramError as exc:
+                    self.state['retry_at']=delivery_now+max(60,exc.retry_after)
+                    save_json(self.path,self.state)
+                    return False
         elif key in incidents and incidents[key].get('message_id'):
             item = incidents[key]
             if 'recovered' not in item or not 0 <= now - item.get('last_good', now) <= 150:
@@ -275,7 +291,7 @@ def loki(query, now):
     params = urlencode({'query': query, 'time': str(int(now * 1e9))})
     payload = json.loads(http('http://127.0.0.1:3100/loki/api/v1/query?' + params))
     data = payload['data']
-    if payload['status'] != 'success' or data['resultType'] != 'vector':
+    if payload.get('warnings') or payload['status'] != 'success' or data['resultType'] != 'vector':
         raise ValueError('Expected a Loki vector result')
     if not isinstance(data['result'], list):
         raise ValueError('Missing Loki series')
@@ -344,8 +360,14 @@ def monitor(config, incidents, now):
         check('archive-timer', not timer, 'Archive timer inactive', 'Таймер архива не запущен')
         result = local_check(lambda: command('systemctl', 'show', '--value', '--property=Result',
                                             'archive-upload.service').stdout.strip() == 'success')
-        check('archive-job', not result, 'Archive job failed or could not be checked',
-              'Сбой архивации или ошибка проверки')
+        running = local_check(lambda: command('systemctl','show','--value','--property=ActiveState',
+                                              'archive-upload.service').stdout.strip() in ('activating','active'))
+        if running:
+            checked.add('archive-job')
+            incidents.unknown('archive-job')
+        else:
+            check('archive-job', not result, 'Archive job failed or could not be checked',
+                  'Сбой архивации или ошибка проверки')
         baseline = incidents.state.setdefault('archive_since', now)
         try:
             stamp = read_json(ARCHIVE_SUCCESS, None)
@@ -398,7 +420,30 @@ def monitor(config, incidents, now):
                 check('errors:' + node, value > 20,
                       f'{node} · More than 20 error.log lines in 5 minutes',
                       f'{node} · Более 20 строк error.log за 5 минут', pending=300)
-    if {'delivery', 'traffic', 'errors'}.intersection(enabled):
+    if 'pipeline' in enabled:
+        import quality
+        path = incidents.path.with_name('pipeline.json')
+        try:
+            snap = quality.snapshot(config['nodes'],now,read_json(path,{}),
+                                    delay_hours=config.get('delay_hours',4))
+            save_json(path,snap)
+        except (ValueError,OSError,KeyError,TypeError,IndexError):
+            query_failed=True
+            for key in list(incidents.state['incidents']):
+                if key.startswith('pipeline:'):
+                    checked.add(key)
+                    incidents.unknown(key)
+        else:
+            for node,row in snap['nodes'].items():
+                if 'delivery' not in enabled:
+                    check('pipeline:marker-'+node,not row['markers'],node+' · no marker in 5 minutes',
+                          node+' · нет контрольной записи 5 минут')
+            keys=set(snap['issues']) | {k[9:] for k in incidents.state['incidents']
+                                       if k.startswith('pipeline:') and not k.startswith('pipeline:marker-')}
+            for name in sorted(keys):
+                reason=quality.description(name,lang)
+                check('pipeline:'+name,name in snap['issues'],reason,reason,pending=60)
+    if {'delivery', 'traffic', 'errors','pipeline'}.intersection(enabled):
         check('query-loki', query_failed, 'Loki log query failed', 'Ошибка запроса к логам Loki')
     for key in incidents.state['incidents'].keys() - checked:
         del incidents.state['incidents'][key]
@@ -446,7 +491,7 @@ def configure(path, language):
         config['archive_hours'] = int(ask(tr('Maximum hours since a successful archive run',
                                             'Допустимое время без успешной архивации, ч.'),
                                          previous.get('archive_hours', 192)))
-    if {'delivery', 'traffic'}.intersection(checks):
+    if {'delivery', 'traffic', 'pipeline'}.intersection(checks):
         if 'delivery' in checks:
             prompt = tr('Node labels with active delivery timers (comma separated)',
                         'Метки нод с включённым таймером доставки (через запятую)')
@@ -455,6 +500,10 @@ def configure(path, language):
         nodes = ask(prompt,
                     ','.join(previous.get('nodes', [])))
         config['nodes'] = sorted({node.strip() for node in nodes.split(',') if node.strip()})
+    if 'pipeline' in checks:
+        config['delay_hours']=int(ask(tr('Archive coverage delay in hours (4 hourly, 28 daily, 180 weekly)',
+                                         'Задержка сверки, ч. (4 для часа, 28 для суток, 180 для недели)'),
+                                      previous.get('delay_hours',4)))
     validate(config)
     save_json(path, config)
 
@@ -462,18 +511,36 @@ def configure(path, language):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['configure', 'run', 'test', 'status', 'archive-success'])
+    parser.add_argument('action', choices=['configure', 'run', 'test', 'status', 'archive-success', 'report', 'ack'])
     parser.add_argument('--lang', choices=['en', 'ru'], default='en')
+    parser.add_argument('--incident')
     args = parser.parse_args()
     try:
         if args.action == 'configure':
             configure(CONFIG, args.lang)
             return
         if args.action == 'archive-success':
-            save_json(ARCHIVE_SUCCESS, {'at': time.time()})
+            if Path('/opt/logcollector/archive-state/confirmed').is_file():
+                save_json(ARCHIVE_SUCCESS, {'at': time.time()})
             return
         config = validate(read_json(CONFIG, {}))
+        if args.action == 'ack':
+            data=read_json(STATE,{})
+            if not data['incidents'][args.incident].get('message_id'):
+                raise ValueError('not active')
+            data['incidents'][args.incident]['ack']=True
+            save_json(STATE,data)
+            return
+        if args.action == 'report':
+            import quality
+            snap=read_json(STATE.with_name('pipeline.json'),{})
+            if not 0 <= time.time()-snap.get('at',0)<180:
+                parser.exit(1,'No fresh pipeline snapshot. Enable pipeline checks.\n')
+            Telegram(config).send(html.escape(quality.summary(snap,args.lang)))
+            return
         if args.action == 'status':
+            for key in read_json(STATE,{}).get('incidents',{}):
+                print('!',key)
             for key in config['checks']:
                 print(localized(args.lang, *CHECKS[key]))
             return

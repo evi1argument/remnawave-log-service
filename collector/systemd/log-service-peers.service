@@ -1,0 +1,13 @@
+[Unit]
+Description=Filter log ingestion ports before Docker DNAT
+After=local-fs.target nftables.service
+Before=docker.service
+ConditionPathExists=/opt/logcollector/peers.nft
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+ExecStart=/usr/sbin/nft -f /opt/logcollector/peers.nft
+
+[Install]
+WantedBy=multi-user.target

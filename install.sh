@@ -156,7 +156,7 @@ install_collector() {
   local address cadence retention encryption=none key=''
   address="$(ask "$(loc 'Collector IPv4 address or DNS name used by the nodes' 'IPv4-адрес или DNS-имя коллектора, доступное с нод')")" || return 1
   valid_host "$address" || fail "$(loc 'Enter a DNS name or IPv4 address.' 'Введите DNS-имя или IPv4-адрес.')"
-  cadence="$(ask "$(loc 'Archive frequency (hourly, daily, weekly)' 'Периодичность архивации (hourly, daily, weekly)')" daily)" || return 1
+  cadence="$(ask "$(loc 'Archive frequency (hourly, daily, weekly)' 'Периодичность архивации (hourly, daily, weekly)')" hourly)" || return 1
   case "$cadence" in hourly|daily|weekly) ;; *) fail "$(loc 'Choose hourly, daily, or weekly.' 'Выберите hourly, daily или weekly.')"; return 1;; esac
   retention="$(ask "$(loc 'Days to keep local archives' 'Срок хранения локальных архивов в днях')" 30)" || return 1
   [[ "$retention" =~ ^[1-9][0-9]{0,3}$ ]] || fail "$(loc 'Enter a positive retention in days.' 'Введите положительное число дней.')"
@@ -328,6 +328,10 @@ setup_notify() {
       else
         printf '%s\n' "$(loc 'Telegram alerts are not configured.' 'Уведомления Telegram не настроены.')"
       fi ;;
+    report)
+      python3 "$notify_dir/monitor.py" report --lang "$INSTALL_LANG" ;;
+    ack)
+      flock -n /run/lock/log-service-notify.lock python3 "$notify_dir/monitor.py" ack --incident "${2:?incident}" ;;
     test)
       [[ -f "$notify_dir/config.json" ]] ||
         { fail "$(loc 'Configure Telegram alerts first.' 'Сначала настройте уведомления Telegram.')"; return 1; }
@@ -391,7 +395,7 @@ setup_notify() {
       command -v python3 >/dev/null || apt-get install -y python3
       install -d -m 0700 "$notify_dir"
       python3 "$repo/collector/notify/monitor.py" configure --lang "$INSTALL_LANG"
-      install -m 0700 "$repo/collector/notify/monitor.py" "$notify_dir/monitor.py"
+      install -m 0700 "$repo/collector/notify/"{monitor,quality}.py "$notify_dir/"
       install -m 0644 "$repo/collector/notify/$notify_unit.service" \
         "$repo/collector/notify/$notify_unit.timer" /etc/systemd/system/
       install -d -m 0755 /etc/systemd/system/archive-upload.service.d
@@ -507,7 +511,7 @@ case "${1:-menu}" in
   node) install_node ;;
   allow-node) allow_node ;;
   statusboard) install_statusboard ;;
-  notify) setup_notify "${2:-configure}" ;;
+  notify) setup_notify "${2:-configure}" "${3:-}" ;;
   menu)
     if [[ -t 0 && -n "$accent" ]]; then
       terminal_menu

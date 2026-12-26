@@ -1,47 +1,68 @@
 {
   "uid": "rw-log-search",
-  "title": "Логи — поиск (IP / юзер / домен -> цепочка)",
-  "tags": ["remnawave", "logs"],
+  "title": "Журнал соединений",
+  "tags": [
+    "remnawave",
+    "logs"
+  ],
   "timezone": "utc",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 3,
   "editable": true,
   "refresh": "",
-  "time": { "from": "now-24h", "to": "now" },
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "node",
         "type": "query",
-        "label": "Node",
-        "datasource": { "type": "loki", "uid": "loki" },
+        "label": "Нода",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
         "query": "label_values(node)",
         "refresh": 2,
         "includeAll": true,
         "multi": true,
         "allValue": ".+",
-        "current": { "text": "All", "value": "$__all" }
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       },
       {
         "name": "tid",
         "type": "textbox",
-        "label": "User t_id (regex)",
-        "query": ".+",
-        "current": { "text": ".+", "value": ".+" }
+        "label": "ID",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
       },
       {
         "name": "client_ip",
         "type": "textbox",
-        "label": "Client IP (regex)",
-        "query": ".+",
-        "current": { "text": ".+", "value": ".+" }
+        "label": "Источник на входе",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
       },
       {
         "name": "domain",
         "type": "textbox",
-        "label": "Destination (regex, e.g. example|cdn)",
-        "query": ".+",
-        "current": { "text": ".+", "value": ".+" }
+        "label": "Назначение",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
       }
     ]
   },
@@ -49,38 +70,240 @@
     {
       "id": 1,
       "type": "text",
-      "title": "How to use",
-      "gridPos": { "h": 5, "w": 24, "x": 0, "y": 0 },
+      "title": "Поиск за период · UTC",
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
       "options": {
         "mode": "markdown",
-        "content": "**Фильтры (regex, RE2):** оставьте `.+` чтобы не фильтровать. Введите значение в *User t_id*, *Client IP* или *Destination* и выберите период вверху справа.\n\n- **User t_id** — числовой идентификатор из xray access (`email: N`) = `users.t_id` в панели. Сопоставление `t_id -> аккаунт` делается ОТДЕЛЬНО на сервере панели: `bash /root/resolve-users.sh <t_id ...>` (на коллекторе не хранится).\n- Таблица ниже — цепочка соединений: время (UTC) | нода | IP клиента | t_id | протокол | назначение | outbound.\n- Для выгрузки за период и авто-сопоставления пользуйтесь CLI: `/opt/logcollector/report/investigate.sh` (см. `README.md`)."
+        "content": "Оставьте .* для всех значений. Адрес на входе может принадлежать мосту или NAT. По нему нельзя определить устройство. Для истории адресов используйте TSV. В таблице до 5 000 строк. Если счётчик больше, сузьте период или выгрузите отчёт. Нижняя панель показывает исходные строки по ноде без фильтра по пользователю."
       }
     },
     {
       "id": 2,
       "type": "table",
-      "title": "Connection chain (filtered)",
-      "datasource": { "type": "loki", "uid": "loki" },
-      "gridPos": { "h": 14, "w": 24, "x": 0, "y": 5 },
-      "options": { "showHeader": true, "sortBy": [ { "displayName": "Time", "desc": false } ] },
+      "title": "Соединения · до 5 000 строк",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 14,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": false
+          }
+        ]
+      },
       "targets": [
-        { "refId": "A", "expr": "{service=\"xray\", stream=\"access\", node=~\"$node\"} | regexp \"from (?P<client_ip>[0-9.]+):[0-9]+ accepted (?P<proto>[a-z0-9]+):(?P<dest>.+):(?P<dport>[0-9]+) \\\\[(?P<inbound>[^\\\\]]+) -> (?P<outbound>[^\\\\]]+)\\\\] email: (?P<tid>[0-9]+)\" | tid=~\"$tid\" | client_ip=~\"$client_ip\" | dest=~\"$domain\"", "maxLines": 5000 }
+        {
+          "refId": "A",
+          "expr": "{service=\"xray\",stream=\"access\",node=~\"$node\"} |= \" accepted \" | regexp \"from (?:(?:tcp|udp):)?(?P<source_ip>\\\\[[0-9a-fA-F:.]+\\\\]|[0-9.]+):[0-9]+ accepted (?P<proto>[a-z0-9]+):(?P<dest>.+):(?P<dport>[0-9]+) \\\\[(?P<inbound>[^\\\\]]+) -> (?P<outbound>[^\\\\]]+)\\\\](?: email: (?P<tid>[0-9]+)\\\\b)?\" | source_ip!=\"\" | tid=~\"$tid\" | source_ip=~\"$client_ip\" | dest=~\"$domain\" | regexp \"^(?P<event_utc>[0-9/]{10} [0-9:.]+)\" | label_format bridge=\"—\" | line_format \"{ \\\"node\\\": {{printf \\\"%q\\\" (default \\\"\\\" .node)}}, \\\"source_ip\\\": {{printf \\\"%q\\\" (default \\\"\\\" .source_ip)}}, \\\"bridge\\\": {{printf \\\"%q\\\" (default \\\"\\\" .bridge)}}, \\\"tid\\\": {{printf \\\"%q\\\" (default \\\"\\\" .tid)}}, \\\"proto\\\": {{printf \\\"%q\\\" (default \\\"\\\" .proto)}}, \\\"dest\\\": {{printf \\\"%q\\\" (default \\\"\\\" .dest)}}, \\\"dport\\\": {{printf \\\"%q\\\" (default \\\"\\\" .dport)}}, \\\"inbound\\\": {{printf \\\"%q\\\" (default \\\"\\\" .inbound)}}, \\\"outbound\\\": {{printf \\\"%q\\\" (default \\\"\\\" .outbound)}}, \\\"event_utc\\\": {{printf \\\"%q\\\" (default \\\"\\\" .event_utc)}} }\"",
+          "maxLines": 5000
+        }
       ],
       "transformations": [
-        { "id": "extractFields", "options": { "source": "Line", "regex": "from (?P<client_ip>[0-9.]+):[0-9]+ accepted (?P<proto>[a-z0-9]+):(?P<dest>.+):(?P<dport>[0-9]+) \\[(?P<inbound>[^\\]]+) -> (?P<outbound>[^\\]]+)\\] email: (?P<tid>[0-9]+)", "keepValue": false } },
-        { "id": "organize", "options": { "excludeByName": { "Line": true, "id": true, "tsNs": true, "labels": true, "inbound": true, "dport": true }, "indexByName": { "Time": 0, "node": 1, "client_ip": 2, "tid": 3, "proto": 4, "dest": 5, "outbound": 6 }, "renameByName": { "tid": "user t_id", "client_ip": "client IP", "dest": "destination" } } }
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "keepTime": true,
+            "replace": false
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "event_utc": true,
+              "Time": true,
+              "node": true,
+              "source_ip": true,
+              "bridge": true,
+              "tid": true,
+              "proto": true,
+              "dest": true,
+              "dport": true,
+              "inbound": true,
+              "outbound": true
+            },
+            "indexByName": {
+              "event_utc": 0,
+              "Time": 1,
+              "node": 2,
+              "source_ip": 3,
+              "bridge": 4,
+              "tid": 5,
+              "proto": 6,
+              "dest": 7,
+              "dport": 8,
+              "inbound": 9,
+              "outbound": 10
+            },
+            "renameByName": {
+              "event_utc": "Xray UTC",
+              "Time": "Время Vector",
+              "node": "Выход",
+              "source_ip": "Источник",
+              "bridge": "Мост*",
+              "tid": "ID",
+              "proto": "Протокол",
+              "dest": "Назначение",
+              "dport": "Порт",
+              "inbound": "Вход",
+              "outbound": "Маршрут"
+            }
+          }
+        }
       ]
     },
     {
       "id": 3,
       "type": "logs",
-      "title": "Raw access lines (filtered)",
-      "datasource": { "type": "loki", "uid": "loki" },
-      "gridPos": { "h": 12, "w": 24, "x": 0, "y": 19 },
-      "options": { "showTime": true, "wrapLogMessage": true, "dedupStrategy": "none", "enableLogDetails": true, "sortOrder": "Ascending" },
+      "title": "Исходный журнал ноды · включая отказы и неизвестный формат",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "sortOrder": "Ascending"
+      },
       "targets": [
-        { "refId": "A", "expr": "{service=\"xray\", stream=\"access\", node=~\"$node\"} | regexp \"from (?P<client_ip>[0-9.]+):[0-9]+ accepted (?P<proto>[a-z0-9]+):(?P<dest>.+):(?P<dport>[0-9]+) \\\\[(?P<inbound>[^\\\\]]+) -> (?P<outbound>[^\\\\]]+)\\\\] email: (?P<tid>[0-9]+)\" | tid=~\"$tid\" | client_ip=~\"$client_ip\" | dest=~\"$domain\"", "maxLines": 5000 }
+        {
+          "refId": "A",
+          "expr": "{service=\"xray\",stream=\"access\",node=~\"$node\"}",
+          "maxLines": 5000
+        }
       ]
+    },
+    {
+      "id": 10,
+      "title": "Найдено",
+      "type": "stat",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "w": 6,
+        "h": 4,
+        "x": 0,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({service=\"xray\",stream=\"access\",node=~\"$node\"} |= \" accepted \" | regexp \"from (?:(?:tcp|udp):)?(?P<source_ip>\\\\[[0-9a-fA-F:.]+\\\\]|[0-9.]+):[0-9]+ accepted (?P<proto>[a-z0-9]+):(?P<dest>.+):(?P<dport>[0-9]+) \\\\[(?P<inbound>[^\\\\]]+) -> (?P<outbound>[^\\\\]]+)\\\\](?: email: (?P<tid>[0-9]+)\\\\b)?\" | source_ip!=\"\" | tid=~\"$tid\" | source_ip=~\"$client_ip\" | dest=~\"$domain\" | keep node [$__range])) or vector(0)"
+        }
+      ],
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 11,
+      "title": "Без ID · вся нода",
+      "type": "stat",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "w": 6,
+        "h": 4,
+        "x": 6,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({service=\"xray\",stream=\"access\",node=~\"$node\"} |= \" accepted \" != \"email:\" [$__range])) or vector(0)"
+        }
+      ],
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 12,
+      "title": "Не разобрано · вся нода",
+      "type": "stat",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "w": 6,
+        "h": 4,
+        "x": 12,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({service=\"xray\",stream=\"access\",node=~\"$node\"} |= \" accepted \" !~ \"from (?:(?:tcp|udp):)?(?P<source_ip>\\\\[[0-9a-fA-F:.]+\\\\]|[0-9.]+):[0-9]+ accepted (?P<proto>[a-z0-9]+):(?P<dest>.+):(?P<dport>[0-9]+) \\\\[(?P<inbound>[^\\\\]]+) -> (?P<outbound>[^\\\\]]+)\\\\](?: email: (?P<tid>[0-9]+)\\\\b)?\" [$__range])) or vector(0)"
+        }
+      ],
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 13,
+      "title": "Отказы · вся нода",
+      "type": "stat",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "w": 6,
+        "h": 4,
+        "x": 18,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({service=\"xray\",stream=\"access\",node=~\"$node\"} |= \" rejected \" [$__range])) or vector(0)"
+        }
+      ],
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
     }
   ]
 }

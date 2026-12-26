@@ -3,15 +3,18 @@ data_dir: /vector-data
 # Агент на VPN-ноде: tail xray access/error -> агрегатор на коллекторе по TLS.
 # __NODE_NAME__ и __COLLECTOR_IP__ подставляет install-node.sh.
 sources:
+  internal_metrics:
+    type: internal_metrics
+    scrape_interval_secs: 30
   access:
     type: file
-    include: ["/var/log/remnanode/access.log"]
+    include: ["/var/log/remnanode/access.log", "/var/log/remnanode/access.log.1"]
   error:
     type: file
-    include: ["/var/log/remnanode/error.log"]
+    include: ["/var/log/remnanode/error.log", "/var/log/remnanode/error.log.1"]
   canary:
     type: file
-    include: ["/var/log/remnanode/log-service-canary.log"]
+    include: ["/var/log/remnanode/log-service-canary.log", "/var/log/remnanode/log-service-canary.log.1"]
 
 transforms:
   meta:
@@ -19,7 +22,7 @@ transforms:
     inputs: [access, error, canary]
     source: |
       .node = "__NODE_NAME__"
-      file = string!(.file)
+      file = replace(string!(.file), r'\.1$', "")
       .stream = if ends_with(file, "log-service-canary.log") {
         "canary"
       } else if ends_with(file, "error.log") {
@@ -29,6 +32,10 @@ transforms:
       }
 
 sinks:
+  local_metrics:
+    type: prometheus_exporter
+    inputs: [internal_metrics]
+    address: "127.0.0.1:9598"
   to_collector:
     type: vector
     acknowledgements:

@@ -23,7 +23,7 @@ ask(){ local v="$1" p="$2" def="${3:-}"; if [ -z "${!v:-}" ]; then read -rp "$p$
 echo "$(loc '== prereqs ==' '== Зависимости ==')"
 docker compose version >/dev/null || { echo "$(loc 'Install Docker Engine and the Compose plugin first' 'Сначала установите Docker Engine и плагин Compose')" >&2; exit 1; }
 command -v openssl >/dev/null || apt-get install -y openssl
-apt-get install -y psmisc util-linux iptables curl jq
+apt-get install -y python3 psmisc util-linux iptables curl jq
 apt-get install -y ca-certificates >/dev/null 2>&1 || true; update-ca-certificates >/dev/null 2>&1 || true
 
 if [ -z "${GF_ADMIN_PASSWORD:-}" ]; then
@@ -40,7 +40,7 @@ fi
 ask COLLECTOR_NODE   "$(loc 'Collector log label (use - for a dedicated collector)' "Метка коллектора в логах (напр. collector; '-' если не VPN-нода)")" "collector"
 ask BACKEND          "$(loc 'Archive backend: s3 | gdrive | local' "Бэкенд архива: s3 | gdrive | local")" "s3"
 ask ENCRYPT          "$(loc 'Archive encryption: age | none' "Шифровать архив age? (age/none)")" "age"
-ask CADENCE          "$(loc 'Archive interval: hourly | daily | weekly' "Как часто заливать: hourly | daily | weekly")" "weekly"
+ask CADENCE          "$(loc 'Archive interval: hourly | daily | weekly' "Как часто заливать: hourly | daily | weekly")" "hourly"
 [[ "$COLLECTOR_NODE" == "-" || "$COLLECTOR_NODE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] || { echo "$(loc 'Invalid COLLECTOR_NODE' 'Некорректное значение COLLECTOR_NODE')" >&2; exit 1; }
 case "$ENCRYPT" in age|none) ;; *) echo "$(loc 'Invalid ENCRYPT' 'Некорректное значение ENCRYPT')" >&2; exit 1;; esac
 case "$CADENCE" in hourly|daily|weekly) ;; *) echo "$(loc 'Invalid CADENCE' 'Некорректное значение CADENCE')" >&2; exit 1;; esac
@@ -147,7 +147,7 @@ systemctl daemon-reload
 systemctl enable --now archive-upload.timer
 
 # отчёт фазы 1
-install -m 755 "$REPO/report/investigate.sh" "$DST/report/investigate.sh"
+install -m 755 "$REPO/report/investigate.sh" "$REPO/report/"*.py "$DST/report/"
 cp "$REPO/report/README.md" "$DST/report/README.md" 2>/dev/null || true
 
 # COMPLIANCE (только s3)

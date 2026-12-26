@@ -1,6 +1,9 @@
 data_dir: /vector-data
 
 sources:
+  internal_metrics:
+    type: internal_metrics
+    scrape_interval_secs: 30
   # приём от агентов на нодах (Vector-to-Vector, TLS)
   nodes:
     type: vector
@@ -14,13 +17,13 @@ sources:
   # и убери local_meta из inputs ниже, а также mount /var/log/remnanode из compose.
   local_access:
     type: file
-    include: ["/self-logs/access.log"]
+    include: ["/self-logs/access.log", "/self-logs/access.log.1"]
   local_error:
     type: file
-    include: ["/self-logs/error.log"]
+    include: ["/self-logs/error.log", "/self-logs/error.log.1"]
   local_canary:
     type: file
-    include: ["/self-logs/log-service-canary.log"]
+    include: ["/self-logs/log-service-canary.log", "/self-logs/log-service-canary.log.1"]
 
 transforms:
   local_meta:
@@ -28,7 +31,7 @@ transforms:
     inputs: [local_access, local_error, local_canary]
     source: |
       .node = "__COLLECTOR_NODE__"
-      file = string!(.file)
+      file = replace(string!(.file), r'\.1$', "")
       .stream = if ends_with(file, "log-service-canary.log") {
         "canary"
       } else if ends_with(file, "error.log") {
@@ -75,6 +78,10 @@ transforms:
     condition: '.stream != "canary"'
 
 sinks:
+  local_metrics:
+    type: prometheus_exporter
+    inputs: [internal_metrics]
+    address: "127.0.0.1:9598"
   # 1) hot-поиск: Loki (метки node/service/stream)
   loki:
     type: loki

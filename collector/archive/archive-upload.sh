@@ -32,6 +32,13 @@ exec 9>"$BASE/archive-upload.lock"
 flock -n 9 || { echo "archive-upload already running" >&2; exit 1; }
 PENDING="$SPOOL/.archive-pending"
 mkdir -p "$PENDING"
+chmod 0700 "$SPOOL" "$PENDING"
+command -v python3 >/dev/null
+test -r "$HERE/ledger.py"
+# A no-op must never advance the last confirmed, non-empty batch.
+mkdir -p "$BASE/archive-state"
+chmod 700 "$BASE/archive-state"
+rm -f -- "$BASE/archive-state/confirmed"
 WORK="$(mktemp -d "$BASE/.archive-work.XXXXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 trap 'exit 130' INT
@@ -58,7 +65,7 @@ while IFS= read -r -d '' f; do
 done < "$WORK/candidates"
 
 find "$PENDING" -type f -name '*.log' -print0 > "$WORK/pending"
-n=0; failed=0; deferred=0
+n=0; failed=0; deferred=0; consecutive=0
 while IFS= read -r -d '' f; do
   if fuser -s "$f" 2>"$WORK/fuser-error"; then
     deferred=$((deferred+1)); continue
@@ -75,22 +82,44 @@ while IFS= read -r -d '' f; do
   relout="raw/${rel%.log}.$segment.$digest.log"
   art="$f"
   if [ "$ENCRYPT" = age ]; then
-    art="$WORK/segment.age"
-    rm -f -- "$art"
-    if ! age -r "$PUB" -o "$art" "$f"; then
+    art="$f.$digest.age"
+    if [ ! -s "$art" ]; then
+      if ! age -r "$PUB" -o "$art.part" "$f"; then
       echo "Encryption FAILED: $rel" >&2
+      failed=$((failed+1)); continue
+      fi
+      sha256sum < "$art.part" > "$art.sha.part"
+      mv -- "$art.sha.part" "$art.sha"
+      mv -- "$art.part" "$art"
+    fi
+    if ! sha256sum < "$art" | cmp -s - "$art.sha"; then
+      echo "Ciphertext changed: $rel" >&2
       failed=$((failed+1)); continue
     fi
     relout="$relout.age"
   fi
-  if backend_put "$art" "$relout"; then
+  if { [ "$BACKEND" = s3 ] || backend_put "$art" "$relout"; } &&
+     python3 "$HERE/ledger.py" "$BACKEND" "$BASE/archive-state" "$f" "$art" "$relout" "$digest"; then
+    consecutive=0
     rm -- "$f"
+    [ "$art" = "$f" ] || rm -- "$art" "$art.sha"
+    rm -f -- "${f%.log}.receipt"
     echo "archived $relout"; n=$((n+1))
   else
     echo "Upload FAILED: $rel" >&2; failed=$((failed+1))
+    consecutive=$((consecutive+1))
+    if [ "$BACKEND" = s3 ] && [ "$consecutive" -ge 3 ]; then
+      echo "S3 batch suspended after three consecutive failures" >&2
+      break
+    fi
   fi
 done < "$WORK/pending"
 find "$PENDING" -depth -mindepth 1 -type d -empty -delete
 backend_retention || { echo "Retention FAILED" >&2; failed=$((failed+1)); }
 echo "archive-upload [$BACKEND]: $n archived, $failed failed, $deferred open segments deferred"
-[ "$failed" -eq 0 ]
+printf '{"at":%s,"verified":%d,"failed":%d,"deferred":%d}\n' "$(date +%s)" "$n" "$failed" "$deferred" > "$WORK/batch"
+mv "$WORK/batch" "$BASE/archive-state/batch.json"
+[ "$failed" -eq 0 ] || exit 1
+if [ "$n" -gt 0 ] && [ "$deferred" -eq 0 ]; then
+  touch "$BASE/archive-state/confirmed"
+fi

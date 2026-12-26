@@ -1,0 +1,185 @@
+"""Read bounded local aggregates. No client data in health snapshots."""
+import datetime as dt
+import json
+import re
+import subprocess
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import build_opener, ProxyHandler
+
+BASE=Path('/opt/logcollector')
+QUERY='http://127.0.0.1:3100/loki/api/v1/query?'
+OPEN=build_opener(ProxyHandler({}))
+
+
+def counts(selector, window, now):
+    query='sum by(node) (count_over_time({'+selector+'}['+window+']))'
+    params=urlencode(dict(query=query,time=str(int(now*1_000_000)*1000)))
+    with OPEN.open(QUERY+params,timeout=8) as response:
+        payload=json.load(response)
+    if payload['status']!='success' or payload.get('warnings') or payload['data']['resultType']!='vector':
+        raise ValueError('incomplete Loki query')
+    values={}
+    for row in payload['data']['result']:
+        name=row['metric']['node']
+        count=int(row['value'][1])
+        if count<0 or name in values or not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}',name):
+            raise ValueError('bad Loki result')
+        values[name]=count
+    return values
+
+
+def telemetry():
+    pid=subprocess.check_output(['docker','inspect','-f','{{.State.Pid}}','logcollector-vector'],
+                                text=True,timeout=4).strip()
+    if not pid.isdigit() or int(pid)<2:
+        raise ValueError('Vector is not running')
+    raw=subprocess.check_output(['nsenter','-t',pid,'-n','curl','--noproxy','*','-fsS','-m','3',
+                                 'http://127.0.0.1:9598/metrics'],text=True,timeout=5)
+    metrics={}
+    for line in raw.splitlines():
+        if not line.startswith('vector_'):
+            continue
+        component=re.search(r'component_id="(spool|loki)"',line)
+        key=line.partition('{')[0].removeprefix('vector_')
+        if component and key in ('buffer_size_bytes','buffer_max_size_bytes','component_errors_total',
+                                 'component_discarded_events_total','component_sent_events_total'):
+            row=metrics.setdefault(component[1],{})
+            row[key]=row.get(key,0)+int(float(line.split('} ')[1].split()[0]))
+    if not all(metrics.get(k,{}).get('buffer_max_size_bytes',0)>0 for k in ('spool','loki')):
+        raise ValueError('missing buffer metrics')
+    return metrics
+
+
+def hour_path(stamp):
+    return dt.datetime.fromtimestamp(stamp,dt.timezone.utc).strftime('%Y/%m/%d/%H')
+
+
+def coverage(root,node,hour):
+    prefix=hour_path(hour)
+    total=0
+    files=list((root/'receipts/raw'/node).glob(prefix+'.segment.*.json'))
+    for f in files:
+        r=json.loads(f.read_bytes())
+        if (r['key']+'.json'!=f.relative_to(root/'receipts').as_posix()
+                or type(r['lines'])!=int or r['lines']<1 or r['verified_at']<=0):
+            raise ValueError('bad receipt')
+        total+=r['lines']
+    return total
+
+
+def snapshot(nodes,now,previous,base=BASE,delay_hours=4):
+    root=base/'archive-state'
+    spool=base/'spool'
+    if not spool.is_dir():
+        raise ValueError('spool not found')
+    hour=int(now)//3600*3600
+    state={'at':int(now),'nodes':{},'issues':{},'gaps':dict(previous.get('gaps',{}))}
+    batch=root/'batch.json'
+    if batch.is_file():
+        state['batch']=json.loads(batch.read_bytes())
+    pending=[f for f in (spool/'.archive-pending').glob('*/*/*/*/*/*.log')]
+    state['pending']=len(pending)
+    state['oldest_pending']=int(min((p.stat().st_mtime for p in pending if p.exists()),default=0))
+    if state['oldest_pending'] and now-state['oldest_pending']>delay_hours*3600:
+        state['issues']['pending']=len(pending)
+    try:
+        stats=telemetry()
+    except (ValueError,OSError,subprocess.SubprocessError):
+        state['issues']['metrics']=1
+        stats={}
+    state['metrics']=stats
+    for name,row in stats.items():
+        prev=previous.get('metrics',{}).get(name,{})
+        pct=100*row.get('buffer_size_bytes',0)//row['buffer_max_size_bytes']
+        if pct>=80:
+            state['issues']['buffer-'+name]=pct
+        for key in ('component_errors_total','component_discarded_events_total'):
+            delta=row.get(key,0)-prev.get(key,0)
+            last=previous.get('last_'+key+name,0)
+            if delta>0 and prev:
+                last=now
+            state['last_'+key+name]=last
+            if now-last<300 and last:
+                state['issues'][key+'-'+name]=max(delta,1)
+    canary=counts('service="log-service",stream="canary"','5m',now)
+    access=counts('service="xray",stream="access"','10m',now)
+    errors=counts('service="xray",stream="error"','5m',now)
+    # Compare one complete ingestion hour per hour. Keep holes across empty runs.
+    target=hour-delay_hours*3600
+    if previous.get('target')!=target:
+        comparison=counts('service="xray"','1h',target+3599.999)
+        state['comparison']={n:comparison.get(n,0) for n in nodes}
+    else:
+        state['comparison']=previous['comparison']
+    state['target']=target
+    for node in nodes:
+        if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}',node):
+            raise ValueError('invalid node')
+        latest=0
+        for h in (hour,hour-3600):
+            f=spool/node/(hour_path(h)+'.log')
+            if f.is_file() and f.stat().st_size:
+                latest=max(latest,int(f.stat().st_mtime))
+        row={'access':access.get(node,0),'markers':canary.get(node,0),'errors':errors.get(node,0),
+             'last_write':latest,'loki':state['comparison'][node],'verified':coverage(root,node,target)}
+        state['nodes'][node]=row
+        if row['access'] and now-latest>600:
+            state['issues']['spool-'+node]=1
+        if row['loki'] and not row['verified']:
+            state['gaps'][node+'/'+str(target)]=row['loki']
+        if row['verified'] and row['verified']!=row['loki']:
+            state['issues']['difference-'+node]=abs(row['verified']-row['loki'])
+    for key in list(state['gaps']):
+        node,stamp=key.split('/')
+        if node in nodes and coverage(root,node,int(stamp))>=state['gaps'][key]:
+            del state['gaps'][key]
+    if state['gaps']:
+        state['issues']['gaps']=len(state['gaps'])
+    # Aggregate once per closed hour. Avoid a daily raw Loki scan every minute.
+    if previous.get('target') != target or 'daily' not in previous:
+        daily={}
+        for node in nodes:
+            totals={'lines':0,'bytes':0,'duplicates':0,'hours':0}
+            for h in range(target-23*3600,target+1,3600):
+                paths=list((root/'receipts/raw'/node).glob(hour_path(h)+'.segment.*.json'))
+                if paths:
+                    totals['hours']+=1
+                for path in paths:
+                    data=json.loads(path.read_bytes())
+                    for key in ('lines','bytes','duplicates'):
+                        totals[key]+=data.get(key,0)
+            daily[node]=totals
+        state['daily']=daily
+    else:
+        state['daily']=previous['daily']
+    return state
+
+
+def summary(data,lang='en'):
+    ru=lang=='ru'
+    lines=['Логирование · 10 мин' if ru else 'Log delivery · 10 min']
+    for node,r in data['nodes'].items():
+        lines.append(f"{node}  ·  {r['access']}  ·  "+('метки' if ru else 'markers')+f" {r['markers']}")
+    batch=data.get('batch',{})
+    lines.append(('Архив' if ru else 'Archive')+f"  ✓ {batch.get('verified','—')}  × {batch.get('failed','—')}")
+    lines.append(('В очереди' if ru else 'Pending')+f"  {data['pending']}")
+    lines.append(('Пробелы' if ru else 'Gaps')+f"  {len(data['gaps'])}")
+    return '\n'.join(lines)
+
+
+def description(name,lang):
+    node=name.rsplit('-',1)[-1]
+    choices=[
+        ('pending','Old unverified segments','В очереди есть просроченные сегменты'),
+        ('metrics','Vector metrics unavailable','Метрики Vector недоступны'),
+        ('buffer-','Vector buffer above 80%','Буфер Vector заполнен на 80% или больше'),
+        ('component_errors','Vector sink errors','Ошибка выхода Vector'),
+        ('component_discarded','Dropped events','Vector отбросил записи'),
+        ('spool-','Loki active, no file writes for 10 min','В Loki есть трафик, файл не обновлялся 10 минут'),
+        ('difference-','Archive count differs from Loki','Число строк архива отличается от Loki'),
+        ('gaps','Missing hourly receipts','Нет квитанций за ожидаемые часы')]
+    for prefix,en,ru in choices:
+        if name.startswith(prefix):
+            return (ru if lang=='ru' else en)+(' · '+node if '-' in name else '')
+    return name
